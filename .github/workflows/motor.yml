@@ -1,0 +1,25 @@
+name: Motor de reparto
+# Ejecuta el motor cuando RGV pulsa "Generar" en la web (deja una ejecución "solicitado" en Supabase).
+# Revisa cada 10 minutos; también se puede lanzar a mano desde la pestaña Actions.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: motor
+  cancel-in-progress: false
+jobs:
+  motor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install ortools==9.15.6755
+      - run: python motor/motor_service.py
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          MOTOR_SECONDS: '120'

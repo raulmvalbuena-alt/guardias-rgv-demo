@@ -1,0 +1,297 @@
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const sb = createClient(window.APP_CONFIG.SUPABASE_URL, window.APP_CONFIG.SUPABASE_KEY);
+const $app = document.getElementById('app'), $tabs = document.getElementById('tabs');
+const S = { role: null, code: null, email: null, tab: null, mods: [], periods: [], sel: 0, runId: null, periodId: null };
+
+// ---------- utilidades ----------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c !== null && c !== undefined && c !== false) el.append(c.nodeType ? c : document.createTextNode(String(c)));
+  return el;
+}
+const toast = (t) => { const e = document.getElementById('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (e.hidden = true), 3000); };
+const iso = (d) => d.toISOString().slice(0, 10);
+const D = (s) => new Date(s + 'T12:00:00');
+const addDays = (s, n) => { const d = D(s); d.setDate(d.getDate() + n); return iso(d); };
+const DOW = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'], DOWL = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const MES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const fmt = (s) => { const d = D(s); return `${DOW[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}`; };
+const daysOf = (p) => { const out = []; for (let s = p.start_date; s <= p.end_date; s = addDays(s, 1)) out.push(s); return out; };
+const must = ({ data, error }) => { if (error) { toast('Error: ' + error.message); throw error; } return data; };
+const RANGE = (a, b, st = 1) => { const o = []; for (let i = a; i <= b; i += st) o.push(i); return o; };
+
+// Reglas de combinación del mismo día (iguales que la plantilla Excel y el motor)
+function checkDay(on, nightAt) {
+  const red = {}, ora = {}, msgs = [], has = (m) => on.has(m);
+  const pair = (a, bs, txt) => { const hit = bs.filter(has); if (has(a) && hit.length) { red[a] = 1; hit.forEach((b) => (red[b] = 1)); msgs.push(['r', txt]); } };
+  pair('M1', ['T2A', 'T2B', 'T2C'], 'M1 + T2: queda 1 h sin cobertura (15–16 h).');
+  pair('T1', ['M2', 'M3', 'M4'], 'T1 se solapa con M2, M3 o M4 (15–16 h).');
+  pair('M4', ['T2A', 'T2B'], 'Tras M4 la tarde solo puede ser T2C.');
+  pair('T2C', ['M1', 'M2', 'M3'], 'T2C no se combina con M1, M2 ni M3.');
+  const n0 = nightAt(0);
+  const run3 = [[-2, -1, 0], [-1, 0, 1], [0, 1, 2]].some((w) => w.every((k) => nightAt(k)));
+  if (run3) { ['N1', 'N2'].filter(has).forEach((m) => (red[m] = 1)); msgs.push(['r', '3 noches seguidas no se permiten.']); }
+  const mor = ['M1', 'M2', 'M3', 'M4'].filter(has);
+  if (mor.length && n0) { mor.forEach((m) => (ora[m] = 1)); ['N1', 'N2'].filter(has).forEach((m) => (ora[m] = 1)); msgs.push(['o', 'Mañana + noche el mismo día: pendiente de aprobar por RGV.']); }
+  if (n0 && !run3 && (nightAt(-1) || nightAt(1))) { ['N1', 'N2'].filter(has).forEach((m) => (ora[m] = 1)); msgs.push(['o', '2 noches seguidas: pendiente de aprobar por RGV.']); }
+  return { red, ora, msgs };
+}
+
+// ---------- arranque y sesión ----------
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return renderLogin();
+  S.email = session.user.email;
+  const [rgv, code] = await Promise.all([sb.rpc('is_rgv'), sb.rpc('my_code')]);
+  S.role = rgv.data ? 'rgv' : code.data ? 'medico' : null; S.code = code.data;
+  document.getElementById('who').textContent = S.email + (S.code ? ' · ' + S.code : '') + (S.role === 'rgv' ? ' · RGV' : '');
+  document.getElementById('logout').hidden = false;
+  if (!S.role) { $app.replaceChildren(h('div', { class: 'card login' }, h('h1', {}, 'Sin acceso'), h('p', { class: 'sub' }, 'Tu correo no está dado de alta en la demo. Pide a RGV que lo añada.'))); return; }
+  S.mods = must(await sb.from('modules').select('*').order('sort'));
+  S.periods = must(await sb.from('periods').select('*').order('start_date'));
+  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes'], ['revision', 'Revisión del cuadrante'], ['medicos', 'Médicos']] : [['datos', 'Mis datos'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mi cuadrante']];
+  S.tab = S.tab || tabs[0][0];
+  $tabs.replaceChildren(...tabs.map(([k, t]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; boot(); } }, t)));
+  ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
+}
+document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role) boot(); });
+
+function renderLogin() {
+  $tabs.replaceChildren();
+  const email = h('input', { id: 'em', type: 'email', required: true, autocomplete: 'email', placeholder: 'tu@correo.com' });
+  const msg = h('p', { class: 'note' });
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault();
+    const { error } = await sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
+    msg.textContent = error ? 'No se pudo enviar: ' + error.message : 'Te hemos enviado un enlace de acceso. Ábrelo desde este mismo navegador.';
+  } }, h('div', { class: 'field' }, h('label', { for: 'em' }, 'Correo'), email), h('button', { class: 'btn', type: 'submit' }, 'Recibir enlace de acceso'), msg);
+  $app.replaceChildren(h('div', { class: 'card login' }, h('h1', {}, 'Guardias de urgencias'), h('p', { class: 'sub' }, 'Demo para RGV Salud. Entra con el enlace que te llega al correo.'), form));
+}
+
+// ---------- MÉDICO ----------
+const openPeriod = () => S.periods.filter((p) => p.status === 'abierto').slice(-1)[0];
+
+async function loadMine(p) {
+  const pref = must(await sb.from('prefs').select('*').eq('period_id', p.id).eq('doctor', S.code).maybeSingle());
+  const av = must(await sb.from('availability').select('day,module,available').eq('period_id', p.id).eq('doctor', S.code));
+  const map = {}; av.forEach((a) => (map[a.day + '|' + a.module] = a.available));
+  return { pref: pref || { period_id: p.id, doctor: S.code, full_availability: false, mode: 'elegir', accept_2nights: false, accept_mt: true, accept_tn: true, max_continuous: 17, accept_tm: false }, map };
+}
+
+async function viewDatos() {
+  const p = openPeriod();
+  if (!p) return $app.replaceChildren(h('div', { class: 'card' }, 'No hay ningún periodo abierto para enviar preferencias.'));
+  const { pref } = await loadMine(p);
+  const sel = (id, label, val, opts, help) => h('div', { class: 'field' }, h('label', { for: id }, label),
+    h('select', { id }, opts.map(([v, t]) => h('option', { value: v, selected: String(val) === String(v) }, t))), help ? h('span', { class: 'note' }, help) : null);
+  const nums = (a, b, st, u) => [['', '—'], ...RANGE(a, b, st).map((n) => [n, n + (u || '')])];
+  const tog = (key, label) => { const b = h('button', { type: 'button', class: 'pill', 'aria-pressed': String(!!pref[key]), 'aria-label': label, onclick: () => { pref[key] = !pref[key]; b.setAttribute('aria-pressed', String(pref[key])); b.textContent = pref[key] ? 'Sí' : 'No'; } }, pref[key] ? 'Sí' : 'No'); return h('div', { class: 'toggle' }, h('span', {}, label), b); };
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault(); const v = (id) => form.querySelector('#' + id).value;
+    Object.assign(pref, { full_availability: v('full') === 'true', mode: v('mode'), hours_min: v('hmin') || null, hours_max: v('hmax') || null, max_nights: v('nmax') === '' ? null : +v('nmax'), max_weekends: v('wmax') === '' ? null : +v('wmax'), max_continuous: +v('cont'), notes: form.querySelector('#notes').value || null, updated_at: new Date().toISOString() });
+    must(await sb.from('prefs').upsert(pref)); toast('Datos guardados'); S.tab = 'calendario'; boot();
+  } },
+    h('div', { class: 'grid2' },
+      h('div', { class: 'card' }, h('h2', {}, 'Disponibilidad y horas'),
+        sel('full', 'Disponibilidad completa', pref.full_availability, [['false', 'No: marco yo los módulos'], ['true', 'Sí: cualquier día y horario']], 'Con "Sí", solo marcas lo que NO puedes.'),
+        sel('mode', 'Cómo usar mi disponibilidad', pref.mode, [['elegir', 'Elegir entre mis módulos'], ['todos', 'Asignarme todos los que marco']]),
+        sel('hmin', 'Horas mínimas del periodo', pref.hours_min ?? '', nums(0, 250, 5, ' h')),
+        sel('hmax', 'Horas máximas del periodo', pref.hours_max ?? '', nums(0, 250, 5, ' h')),
+        sel('nmax', 'Máximo de noches', pref.max_nights ?? '', nums(0, 15, 1)),
+        sel('wmax', 'Máximo de fines de semana con actividad', pref.max_weekends ?? '', nums(0, 4, 1))),
+      h('div', { class: 'card' }, h('h2', {}, '¿Qué aceptas?'),
+        tog('accept_2nights', '2 noches seguidas (lo aprueba RGV)'), tog('accept_mt', 'Doblar mañana + tarde (11–14 h)'),
+        tog('accept_tn', 'Doblar tarde + noche (16–17 h)'), tog('accept_tm', 'Tarde y mañana del día siguiente'),
+        sel('cont', 'Jornada continuada máxima', pref.max_continuous, [7, 8, 10, 11, 12, 14, 16, 17].map((n) => [n, n + ' h'])),
+        h('div', { class: 'field' }, h('label', { for: 'notes' }, 'Observaciones (opcional)'), h('textarea', { id: 'notes', rows: 3 }, pref.notes || '')))),
+    h('button', { class: 'btn', type: 'submit' }, 'Guardar y pasar a mi disponibilidad'));
+  $app.replaceChildren(h('h1', {}, 'Mis datos y límites'), h('p', { class: 'sub' }, `${p.name} · ${fmt(p.start_date)} a ${fmt(p.end_date)} · plazo de entrega ${fmt(p.deadline)}`), form);
+}
+
+async function viewCalendario() {
+  const p = openPeriod();
+  if (!p) return $app.replaceChildren(h('div', { class: 'card' }, 'No hay ningún periodo abierto.'));
+  const { pref, map } = await loadMine(p);
+  const days = daysOf(p), full = !!pref.full_availability;
+  const eff = (d, m) => { const v = map[d + '|' + m]; return v === undefined ? full : v; };
+  const marked = (d, m) => map[d + '|' + m] === true;
+  const night = (d) => marked(d, 'N1') || marked(d, 'N2');
+  const check = (d) => checkDay(new Set(S.mods.map((m) => m.code).filter((m) => marked(d, m))), (k) => night(addDays(d, k)));
+  S.sel = Math.min(S.sel, days.length - 1);
+  const d = days[S.sel], cs = check(d);
+  let tm = 0, th = 0, tn = 0, tr = 0;
+  days.forEach((x) => { S.mods.forEach((m) => { if (eff(x, m.code)) { tm++; th += m.hours; if (m.block === 'N') tn++; } }); if (check(x).msgs.some((y) => y[0] === 'r')) tr++; });
+  const toggle = async (m) => {
+    const key = d + '|' + m, now = eff(d, m);
+    const want = !now, explicitDefault = want === full;
+    if (explicitDefault) must(await sb.from('availability').delete().match({ period_id: p.id, doctor: S.code, day: d, module: m }));
+    else must(await sb.from('availability').upsert({ period_id: p.id, doctor: S.code, day: d, module: m, available: want }));
+    viewCalendario();
+  };
+  const strip = h('div', { class: 'days', role: 'list' }, days.map((x, i) => {
+    const c = check(x), any = S.mods.some((m) => eff(x, m.code)), dd = D(x);
+    const col = c.msgs.some((y) => y[0] === 'r') ? 'var(--red)' : c.msgs.length ? 'var(--org)' : any ? '#4CAF50' : 'transparent';
+    return h('button', { type: 'button', role: 'listitem', class: 'day' + (dd.getDay() % 6 === 0 ? ' we' : ''), 'aria-current': i === S.sel ? 'true' : null, 'aria-label': fmt(x), onclick: () => { S.sel = i; viewCalendario(); } },
+      h('small', {}, DOW[dd.getDay()]), h('b', {}, dd.getDate()), h('span', { class: 'dot', style: 'background:' + col }));
+  }));
+  const blocks = [['MAÑANA', 'M'], ['TARDE', 'T'], ['NOCHE', 'N']].map(([n, b]) => [h('div', { class: 'blk' }, n), h('div', { class: 'mods' },
+    S.mods.filter((m) => m.block === b).map((m) => { const on = eff(d, m.code), k = cs.red[m.code] ? 'r' : cs.ora[m.code] ? 'o' : on ? 'g' : map[d + '|' + m.code] === false ? 'x' : '';
+      return h('button', { type: 'button', class: 'mod ' + k, 'aria-pressed': String(on), onclick: () => toggle(m.code) }, h('b', {}, m.code), h('span', {}, m.label), h('span', {}, on ? 'Disponible' : 'No disponible')); }))]);
+  const dd = D(d);
+  $app.replaceChildren(
+    h('h1', {}, 'Mi disponibilidad'),
+    h('p', { class: 'sub' }, `${p.name} · Toca cada módulo para marcarlo. ${full ? 'Tienes disponibilidad completa: marca solo lo que NO puedes.' : 'Lo que no marques cuenta como No disponible.'}`),
+    h('div', { class: 'card' }, strip, h('h2', {}, `${DOWL[dd.getDay()]} ${dd.getDate()} de ${MES[dd.getMonth()]}`),
+      cs.msgs.map(([t, x]) => h('div', { class: 'warn ' + t }, x)), blocks),
+    h('div', { class: 'kpis' }, h('div', { class: 'kpi' }, h('b', {}, tm), h('span', {}, 'módulos disponibles')), h('div', { class: 'kpi' }, h('b', {}, th + ' h'), h('span', {}, 'horas disponibles')),
+      h('div', { class: 'kpi' }, h('b', {}, tn), h('span', {}, 'noches disponibles')), h('div', { class: 'kpi' + (tr ? ' red' : '') }, h('b', {}, tr), h('span', {}, 'días con incompatibilidades'))),
+    h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: async () => {
+      must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); toast('Preferencias enviadas a RGV'); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV'),
+      h('span', { class: 'note' }, pref.submitted_at ? 'Enviadas el ' + new Date(pref.submitted_at).toLocaleString('es-ES') : 'Aún no enviadas')));
+}
+
+async function viewCuadrante() {
+  const rows = must(await sb.from('assignments').select('day,module,run_id').eq('doctor', S.code).order('day'));
+  if (!rows.length) return $app.replaceChildren(h('h1', {}, 'Mi cuadrante'), h('div', { class: 'card' }, 'Todavía no hay ningún cuadrante publicado con módulos tuyos.'));
+  const runs = must(await sb.from('runs').select('id,period_id').in('id', [...new Set(rows.map((r) => r.run_id))]));
+  const mod = Object.fromEntries(S.mods.map((m) => [m.code, m]));
+  const byRun = {};
+  rows.forEach((r) => ((byRun[r.run_id] = byRun[r.run_id] || {})[r.day] = [...((byRun[r.run_id] || {})[r.day] || []), r.module]));
+  $app.replaceChildren(h('h1', {}, 'Mi cuadrante'), ...runs.map((run) => {
+    const p = S.periods.find((x) => x.id === run.period_id), days = byRun[run.id];
+    const list = Object.entries(days).sort(), hrs = rows.filter((r) => r.run_id === run.id).reduce((a, r) => a + mod[r.module].hours, 0);
+    const nts = rows.filter((r) => r.run_id === run.id && mod[r.module].block === 'N').length;
+    return h('div', {}, h('p', { class: 'sub' }, `${p ? p.name : ''} · publicado por RGV`),
+      h('div', { class: 'kpis' }, h('div', { class: 'kpi' }, h('b', {}, hrs + ' h'), h('span', {}, 'horas')), h('div', { class: 'kpi' }, h('b', {}, rows.filter((r) => r.run_id === run.id).length), h('span', {}, 'módulos')), h('div', { class: 'kpi' }, h('b', {}, nts), h('span', {}, nts === 1 ? 'noche' : 'noches'))),
+      h('div', { class: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Día'), h('th', {}, 'Módulos'), h('th', {}, 'Horario'), h('th', {}, 'Horas'))),
+        h('tbody', {}, list.map(([d, ms]) => { ms.sort((a, b) => mod[a].sort - mod[b].sort); const a = mod[ms[0]], z = mod[ms[ms.length - 1]], end = (z.start_hour + z.hours) % 24;
+          return h('tr', {}, h('td', {}, fmt(d)), h('td', {}, ms.join(' + ')), h('td', {}, `${String(a.start_hour).padStart(2, '0')}–${String(end).padStart(2, '0')} h`), h('td', {}, ms.reduce((s, m) => s + mod[m].hours, 0) + ' h')); })))));
+  }));
+}
+
+// ---------- RGV ----------
+function periodPicker(onchange) {
+  S.periodId = S.periodId || (S.periods.find((p) => p.status !== 'abierto') || S.periods[0]).id;
+  return h('select', { 'aria-label': 'Periodo', onchange: (e) => { S.periodId = +e.target.value; S.runId = null; onchange(); } },
+    S.periods.map((p) => h('option', { value: p.id, selected: p.id === S.periodId }, `${p.name} (${p.status})`)));
+}
+
+async function viewPanel() {
+  const pick = periodPicker(viewPanel), p = S.periods.find((x) => x.id === S.periodId);
+  const [docs, prefs, runs] = await Promise.all([sb.from('doctors').select('*').eq('active', true).order('code'), sb.from('prefs').select('*').eq('period_id', p.id), sb.from('runs').select('*').eq('period_id', p.id).order('id', { ascending: false })].map((q) => q.then(must)));
+  const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x])), days = daysOf(p), need = days.length * S.mods.reduce((a, m) => a + m.hours, 0);
+  const sent = docs.filter((d) => pf[d.code] && pf[d.code].submitted_at), pend = docs.filter((d) => !(pf[d.code] && pf[d.code].submitted_at));
+  const cap = prefs.reduce((a, x) => a + (x.hours_max || 0), 0), withMax = prefs.filter((x) => x.hours_max != null).length;
+  const gen = async () => { must(await sb.from('runs').insert([{ period_id: p.id, scenario: 'cobertura' }, { period_id: p.id, scenario: 'sin_exceso' }])); toast('Pedido al motor. Tarda unos minutos (se revisa cada 10 min).'); viewPanel(); };
+  const setStatus = async (st) => { must(await sb.from('periods').update({ status: st }).eq('id', p.id)); S.periods = must(await sb.from('periods').select('*').order('start_date')); viewPanel(); };
+  const mail = pend.filter((d) => d.email).map((d) => d.email).join(',');
+  $app.replaceChildren(
+    h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', {}, p.name), h('p', { class: 'sub' }, `${fmt(p.start_date)} a ${fmt(p.end_date)} · plazo ${p.deadline ? fmt(p.deadline) : '—'}`)), pick),
+    h('div', { class: 'kpis' },
+      h('div', { class: 'kpi' }, h('b', {}, `${sent.length} de ${docs.length}`), h('span', {}, 'preferencias entregadas')),
+      h('div', { class: 'kpi' }, h('b', {}, days.length * S.mods.length), h('span', {}, `módulos a cubrir · ${need.toLocaleString('es-ES')} h`)),
+      h('div', { class: 'kpi' + (cap < need ? ' red' : '') }, h('b', {}, (cap - need > 0 ? '+' : '') + (cap - need).toLocaleString('es-ES') + ' h'), h('span', {}, `máximos declarados (${withMax} médicos) frente a lo necesario`)),
+      h('div', { class: 'kpi' }, h('b', {}, p.status), h('span', {}, 'estado del periodo'))),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', {}, 'Entregas'),
+          mail ? h('a', { class: 'btn sec', href: 'mailto:' + mail + '?subject=' + encodeURIComponent('Preferencias ' + p.name), style: 'display:inline-flex;align-items:center;text-decoration:none' }, `Recordar a ${pend.length} pendientes`) : null),
+        h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Médico', 'Estado', 'Horas', 'Noches máx.', 'Modo'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, docs.map((d) => { const x = pf[d.code], ok = x && x.submitted_at;
+            return h('tr', {}, h('td', {}, h('b', {}, d.code), d.is_senior ? ' · sénior' : ''), h('td', {}, h('span', { class: 'badge ' + (ok ? 'ok' : '') }, ok ? 'Entregado' : 'Pendiente')),
+              h('td', {}, x && x.hours_max != null ? `${x.hours_min ?? 0}–${x.hours_max} h` : '—'), h('td', {}, x && x.max_nights != null ? x.max_nights : '—'),
+              h('td', {}, x ? (x.mode === 'todos' ? 'Todos los marcados' : x.full_availability ? 'Disponibilidad completa' : 'Elige') : '—')); }))))),
+      h('div', {},
+        h('div', { class: 'card' }, h('h2', {}, 'Periodo'), h('div', { class: 'row' },
+          h('button', { class: 'btn sec', type: 'button', onclick: () => setStatus('abierto'), disabled: p.status === 'abierto' }, 'Abrir preferencias'),
+          h('button', { class: 'btn sec', type: 'button', onclick: () => setStatus('cerrado'), disabled: p.status === 'cerrado' }, 'Cerrar preferencias'))),
+        h('div', { class: 'card' }, h('h2', {}, 'Generar cuadrante'), h('p', { class: 'note' }, 'El motor hace dos propuestas: cubrir todo aunque haya que superar máximos, o no superar ningún máximo y dejar vacantes.'),
+          h('button', { class: 'btn', type: 'button', onclick: gen, disabled: runs.some((r) => ['solicitado', 'en_curso'].includes(r.status)) }, 'Generar las dos propuestas')),
+        h('div', { class: 'card' }, h('h2', {}, 'Propuestas'), runs.length ? runs.map((r) => { const s = r.summary || {};
+          return h('div', { class: 'toggle' }, h('div', {}, h('b', {}, r.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'), h('div', { class: 'note' },
+            r.status === 'ok' || r.status === 'publicado' ? `${s.covered} de ${s.total} módulos · ${s.vacant_hours} h vacantes · ${s.over_hours} h sobre máximos` : r.status === 'error' ? 'Error: ' + (r.error || '') : 'En cola del motor')),
+            h('span', { class: 'badge ' + ({ publicado: 'ok', ok: 'ok', error: 'err' }[r.status] || 'warn') }, r.status),
+            ['ok', 'publicado'].includes(r.status) ? h('button', { class: 'btn sec', type: 'button', onclick: () => { S.runId = r.id; S.tab = 'revision'; boot(); } }, 'Revisar') : null); }) : h('p', { class: 'note' }, 'Aún no hay propuestas.')))));
+}
+
+async function viewRevision() {
+  const pick = periodPicker(viewRevision), p = S.periods.find((x) => x.id === S.periodId);
+  const runs = must(await sb.from('runs').select('*').eq('period_id', p.id).in('status', ['ok', 'publicado']).order('id'));
+  if (!runs.length) return $app.replaceChildren(h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Revisión'), pick), h('div', { class: 'card' }, 'No hay propuestas para este periodo. Genera una desde el Panel.'));
+  const run = runs.find((r) => r.id === S.runId) || runs.find((r) => r.status === 'publicado') || runs[0]; S.runId = run.id;
+  const [asg, appr, conf, docs, prefs] = await Promise.all([sb.from('assignments').select('*').eq('run_id', run.id), sb.from('approvals').select('*').eq('run_id', run.id).order('id'),
+    sb.from('conflicts').select('*').eq('run_id', run.id), sb.from('doctors').select('*').order('code'), sb.from('prefs').select('*').eq('period_id', p.id)].map((q) => q.then(must)));
+  const days = daysOf(p), g = {}; asg.forEach((a) => (g[a.day + '|' + a.module] = a));
+  const mod = Object.fromEntries(S.mods.map((m) => [m.code, m])), pend = appr.filter((a) => a.decision === 'pendiente').length;
+  // Horas del mes del periodo (si el periodo se alarga al mes siguiente por festivos, esos días cuentan en el siguiente)
+  const month = p.start_date.slice(0, 7), hours = {};
+  asg.forEach((a) => { if (a.doctor && a.day.slice(0, 7) === month) hours[a.doctor] = (hours[a.doctor] || 0) + mod[a.module].hours; });
+  const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x]));
+  const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+  const editCell = (day, m) => {
+    const cur = g[day + '|' + m], selD = h('select', { id: 'reas' }, h('option', { value: '' }, 'Vacante'), docs.map((d) => h('option', { value: d.code, selected: cur && cur.doctor === d.code }, d.code + (d.is_senior ? ' (sénior)' : ''))));
+    const warn = h('p', { class: 'note' });
+    const test = () => { const c = selD.value; if (!c) return (warn.textContent = ''); const mine = S.mods.filter((x) => x.code !== m && g[day + '|' + x.code] && g[day + '|' + x.code].doctor === c).map((x) => x.code);
+      const prevN = ['N1', 'N2'].some((n) => g[addDays(day, -1) + '|' + n] && g[addDays(day, -1) + '|' + n].doctor === c);
+      const probs = []; if (mine.length) probs.push('Ese día ya tiene ' + mine.join(' + ') + '.'); if (prevN && mod[m].block !== 'N') probs.push('Sale de noche ese día.');
+      warn.textContent = probs.length ? 'Atención: ' + probs.join(' ') : 'Sin conflictos aparentes.'; };
+    selD.onchange = test; test();
+    dlg.replaceChildren(h('h2', {}, `${fmt(day)} · ${m}`), h('div', { class: 'field' }, h('label', { for: 'reas' }, 'Asignar a'), selD), warn,
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: async () => { must(await sb.from('assignments').update({ doctor: selD.value || null }).match({ run_id: run.id, day, module: m })); dlg.close(); toast('Cambio guardado'); viewRevision(); } }, 'Guardar'),
+        h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Cancelar')));
+    dlg.showModal();
+  };
+  const grid = h('table', { class: 'sched' }, h('thead', {}, h('tr', {}, h('th', {}, 'Día'), S.mods.map((m) => h('th', { class: m.block === 'T' ? 't' : m.block === 'N' ? 'n' : '' }, m.code)))),
+    h('tbody', {}, days.map((d) => h('tr', { class: D(d).getDay() % 6 === 0 ? 'we' : '' }, h('td', { class: 'd' }, fmt(d)),
+      S.mods.map((m) => { const a = g[d + '|' + m.code]; const c = !a || !a.doctor ? 'v' : a.senior_ref ? 's' : '';
+        return h('td', { class: c }, h('button', { type: 'button', 'aria-label': `${fmt(d)} ${m.code}: ${a && a.doctor ? a.doctor : 'vacante'}. Cambiar`, onclick: () => editCell(d, m.code) }, a && a.doctor ? a.doctor : 'Vacante')); })))));
+  const decide = async (id, v) => { must(await sb.from('approvals').update({ decision: v }).eq('id', id)); viewRevision(); };
+  const publish = async () => {
+    must(await sb.from('runs').update({ status: 'ok' }).eq('period_id', p.id).eq('status', 'publicado'));
+    must(await sb.from('runs').update({ status: 'publicado' }).eq('id', run.id));
+    must(await sb.from('periods').update({ status: 'publicado' }).eq('id', p.id));
+    S.periods = must(await sb.from('periods').select('*').order('start_date')); toast('Cuadrante publicado: los médicos ya lo ven'); viewRevision();
+  };
+  const exportXlsx = () => {
+    const name = Object.fromEntries(docs.map((d) => [d.code, d.display_name]));
+    const aoa = [['Fecha', 'Día', ...S.mods.map((m) => `${m.code} ${m.label}`)], ...days.map((d) => [d, DOWL[D(d).getDay()], ...S.mods.map((m) => { const a = g[d + '|' + m.code]; return a && a.doctor ? name[a.doctor] || a.doctor : 'VACANTE'; })])];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Programación');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(asg.filter((a) => a.doctor).sort((a, b) => (a.day + mod[a.module].sort).localeCompare(b.day + mod[b.module].sort)).map((a) => ({ Fecha: a.day, Módulo: a.module, Profesional: name[a.doctor] || a.doctor, Inicio: mod[a.module].start_hour + ':00', Horas: mod[a.module].hours, Referente: a.senior_ref ? 'Sí' : '' }))), 'Asignaciones');
+    XLSX.writeFile(wb, `Cuadrante ${p.name} - ${run.scenario}.xlsx`);
+  };
+  const over = Object.entries(hours).filter(([c, hh]) => pf[c] && pf[c].hours_max != null && hh > pf[c].hours_max).sort((a, b) => (b[1] - pf[b[0]].hours_max) - (a[1] - pf[a[0]].hours_max));
+  $app.replaceChildren(
+    h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', {}, 'Revisión · ' + p.name),
+      h('p', { class: 'sub' }, `${run.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} · ${asg.filter((a) => a.doctor).length} de ${asg.length} módulos · estado: ${run.status}`)), pick),
+    h('div', { class: 'row', style: 'margin-bottom:16px' },
+      h('select', { 'aria-label': 'Propuesta', onchange: (e) => { S.runId = +e.target.value; viewRevision(); } }, runs.map((r) => h('option', { value: r.id, selected: r.id === run.id }, `${r.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} (#${r.id}, ${r.status})`))),
+      h('button', { class: 'btn sec', type: 'button', onclick: exportXlsx }, 'Exportar a Excel'),
+      h('button', { class: 'btn', type: 'button', disabled: pend > 0 || run.status === 'publicado', onclick: publish }, run.status === 'publicado' ? 'Publicado' : pend ? `Aprobar y publicar (${pend} pendientes)` : 'Aprobar y publicar')),
+    h('div', { class: 'grid2' },
+      h('div', { class: 'card' }, h('h2', {}, 'Pendiente de aprobar'), appr.length ? appr.map((a) => h('div', { class: 'toggle' }, h('div', {}, h('b', {}, `${a.doctor} · ${a.kind}`), h('div', { class: 'note' }, a.detail)),
+        a.decision === 'pendiente' ? h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => decide(a.id, 'aprobado') }, 'Aprobar'), h('button', { class: 'btn sec', type: 'button', onclick: () => decide(a.id, 'cambiar') }, 'Cambiar'))
+          : h('span', { class: 'badge ' + (a.decision === 'aprobado' ? 'ok' : 'warn') }, a.decision === 'aprobado' ? 'Aprobado' : 'Reasignar en la tabla'))) : h('p', { class: 'note' }, 'Nada pendiente.')),
+      h('div', { class: 'card' }, h('h2', {}, 'Peticiones incompatibles'), conf.length ? conf.map((c) => h('p', { class: 'note' }, c.detail)) : h('p', { class: 'note' }, 'Ninguna.')),
+      h('div', { class: 'card' }, h('h2', {}, 'Por encima de su máximo (' + MES[D(p.start_date).getMonth()] + ')'), over.length ? h('table', {}, h('tbody', {}, over.map(([c, hh]) => h('tr', {}, h('td', {}, h('b', {}, c)), h('td', {}, `${hh} h de ${pf[c].hours_max} h`), h('td', {}, '+' + (hh - pf[c].hours_max) + ' h'))))) : h('p', { class: 'note' }, 'Nadie supera su máximo.'))),
+    h('div', { class: 'card' }, h('h2', {}, 'Cuadrante'), h('p', { class: 'note' }, 'Verde: referente sénior del bloque. Rojo: vacante. Pulsa una casilla para cambiar el médico.'), h('div', { class: 'scroll' }, grid)));
+}
+
+async function viewMedicos() {
+  const docs = must(await sb.from('doctors').select('*').order('code'));
+  const save = async (d, patch) => { must(await sb.from('doctors').update(patch).eq('code', d.code)); toast('Guardado'); };
+  $app.replaceChildren(h('h1', {}, 'Médicos'), h('p', { class: 'sub' }, 'El correo vincula a cada médico con su acceso. En la demo, usa correos de prueba.'),
+    h('div', { class: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Código', 'Nombre', 'Correo', 'Sénior'].map((t) => h('th', {}, t)))),
+      h('tbody', {}, docs.map((d) => h('tr', {}, h('td', {}, h('b', {}, d.code)),
+        h('td', {}, h('input', { value: d.display_name, 'aria-label': 'Nombre de ' + d.code, onchange: (e) => save(d, { display_name: e.target.value }) })),
+        h('td', {}, h('input', { type: 'email', value: d.email || '', 'aria-label': 'Correo de ' + d.code, onchange: (e) => save(d, { email: e.target.value || null }) })),
+        h('td', {}, h('input', { type: 'checkbox', checked: d.is_senior, 'aria-label': 'Sénior ' + d.code, onchange: (e) => save(d, { is_senior: e.target.checked }) }))))))));
+}
+
+boot();
