@@ -360,7 +360,7 @@ Cómo entrar:
 2. Escribe este mismo correo, en el que recibes este mensaje.
 3. Te llegará un enlace de acceso. Ábrelo en el mismo navegador. No necesitas contraseña.
 
-En la app marcas los módulos que te interesan y los máximos de horas, noches y fines de semana que quieres ofrecer. Solo te propondremos módulos entre los que hayas marcado, y podrás ver los que queden confirmados. Para preparar la programación con el hospital, nos ayuda recibir tu disponibilidad antes del día 24 de cada mes.
+En la app marcas los módulos que te interesan y los máximos de horas, noches y fines de semana que quieres ofrecer. Solo te propondremos módulos entre los que hayas marcado, y podrás aceptarlos o comunicarnos una incidencia. Para preparar la programación con el hospital, nos ayuda recibir tu disponibilidad antes del día 24 de cada mes.
 
 Cualquier duda, responde a este correo.
 
