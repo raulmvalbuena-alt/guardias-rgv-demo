@@ -65,17 +65,55 @@ async function boot() {
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role) boot(); });
 
-function renderLogin() {
+function renderLogin(sentTo) {
   $tabs.replaceChildren();
-  const email = h('input', { id: 'em', type: 'email', required: true, autocomplete: 'email', placeholder: 'tu@correo.com' });
-  const msg = h('p', { class: 'note' });
-  const form = h('form', { onsubmit: async (e) => {
-    e.preventDefault();
-    const { error } = await sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
-    msg.textContent = error ? 'No se pudo enviar: ' + error.message : 'Te hemos enviado un enlace de acceso. Ábrelo desde este mismo navegador.';
-  } }, h('div', { class: 'field' }, h('label', { for: 'em' }, 'Correo'), email), h('button', { class: 'btn', type: 'submit' }, 'Recibir enlace de acceso'), msg);
-  $app.replaceChildren(h('div', { class: 'card login' }, h('h1', {}, 'Guardias de urgencias'), h('p', { class: 'sub' }, 'Demo para RGV Salud. Entra con el enlace que te llega al correo.'), form));
+  const msg = h('p', { class: 'note', role: 'alert' });
+  let form;
+  if (!sentTo) {
+    const email = h('input', { id: 'em', type: 'email', required: true, autocomplete: 'email', inputmode: 'email', placeholder: 'tu@correo.com' });
+    form = h('form', { onsubmit: async (e) => {
+      e.preventDefault(); const btn = form.querySelector('button'); btn.disabled = true; msg.textContent = '';
+      const { error } = await sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: true } });
+      btn.disabled = false;
+      if (error) msg.textContent = /rate|seconds/i.test(error.message) ? 'Has pedido varios códigos seguidos. Espera un minuto y vuelve a intentarlo.' : 'No se pudo enviar el código: ' + error.message;
+      else renderLogin(email.value.trim());
+    } }, h('div', { class: 'field' }, h('label', { for: 'em' }, 'Tu correo'), email), h('button', { class: 'btn wide', type: 'submit' }, 'Recibir código de acceso'), msg);
+  } else {
+    const code = h('input', { id: 'otp', type: 'text', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6,8}', maxlength: 8, placeholder: '123456', class: 'otp' });
+    form = h('form', { onsubmit: async (e) => {
+      e.preventDefault(); const btn = form.querySelector('button'); btn.disabled = true; msg.textContent = '';
+      const { error } = await sb.auth.verifyOtp({ email: sentTo, token: code.value.replace(/\D/g, ''), type: 'email' });
+      btn.disabled = false;
+      if (error) msg.textContent = 'El código no es válido o ha caducado. Revisa el último correo o pide uno nuevo.'; else boot();
+    } }, h('p', { class: 'sub' }, `Te hemos enviado un código a ${sentTo}. Escríbelo aquí.`),
+      h('div', { class: 'field' }, h('label', { for: 'otp' }, 'Código de acceso'), code), h('button', { class: 'btn wide', type: 'submit' }, 'Entrar'), msg,
+      h('div', { class: 'row' }, h('button', { class: 'link dark', type: 'button', onclick: () => renderLogin() }, 'Usar otro correo o pedir un código nuevo')));
+    setTimeout(() => code.focus(), 50);
+  }
+  $app.replaceChildren(h('div', { class: 'card login' }, h('h1', {}, 'RGV Salud · Urgencias'),
+    !sentTo ? h('p', { class: 'sub' }, 'Te enviamos un código por correo para entrar. No necesitas contraseña.') : null, form));
 }
+
+// ---------- Instalar en el móvil ----------
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; showInstall(); });
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function showInstall() {
+  const box = document.getElementById('install');
+  let hidden = false; try { hidden = localStorage.getItem('rgv-install-hide') === '1'; } catch (e) {}
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (standalone() || hidden || !(deferredInstall || ios) || matchMedia('(min-width: 900px)').matches) { box.hidden = true; return; }
+  const close = () => { try { localStorage.setItem('rgv-install-hide', '1'); } catch (e) {} box.hidden = true; };
+  box.replaceChildren(h('div', { class: 'install' },
+    h('div', {}, h('b', {}, 'Instala la app en tu móvil'),
+      h('div', { class: 'note' }, deferredInstall ? 'Tendrás el icono de RGV Salud en la pantalla de inicio.' : 'En Safari, pulsa Compartir y luego "Añadir a pantalla de inicio".')),
+    h('div', { class: 'row' },
+      deferredInstall ? h('button', { class: 'btn', type: 'button', onclick: async () => { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; box.hidden = true; } }, 'Instalar') : null,
+      h('button', { class: 'link dark', type: 'button', onclick: close, 'aria-label': 'Ocultar aviso de instalación' }, 'Ahora no'))));
+  box.hidden = false;
+}
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+showInstall();
 
 // ---------- MÉDICO ----------
 const openPeriod = () => S.periods.filter((p) => p.status === 'abierto').slice(-1)[0];

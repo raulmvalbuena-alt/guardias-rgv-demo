@@ -2,20 +2,29 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://vptqegmarectbegyoogm.supabase.co wss://vptqegmarectbegyoogm.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'">
 <meta name="referrer" content="no-referrer">
-<title>Guardias RGV · Demo</title>
+<title>RGV Salud · Urgencias</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#173754">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RGV Salud">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand">RGV Salud · Guardias de urgencias <span class="tag">Demo</span></div>
+  <div class="brand">RGV Salud · Urgencias <span class="tag">Demo</span></div>
   <nav id="tabs" aria-label="Secciones"></nav>
   <div class="who"><span id="who"></span> <button id="logout" class="link" type="button" hidden>Salir</button></div>
 </header>
+<div id="install" hidden></div>
 <main id="app" aria-live="polite"></main>
 <div id="toast" role="status" hidden></div>
 <script src="vendor/supabase-2.120.1.js"></script>

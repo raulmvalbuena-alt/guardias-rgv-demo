@@ -92,7 +92,8 @@ i.bar{cursor:default;border:0}
 .sched td button{background:none;border:0;cursor:pointer;font:inherit;color:inherit;text-decoration:inherit;min-width:40px;min-height:26px}
 .sched tr:hover td{filter:brightness(.97)}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:12px 18px;border-radius:6px;font-size:14px;z-index:9}
-.login{max-width:420px;margin:60px auto}
+.login{max-width:420px;margin:40px auto}
+@media (max-width:700px){.login{margin:16px auto}}
 dialog{border:1px solid var(--line);border-radius:6px;padding:20px;max-width:360px}
 dialog::backdrop{background:rgba(19,33,44,.4)}
 @media (max-width:700px){.top{padding:0 12px}#tabs{order:3;flex-basis:100%;flex-wrap:nowrap;overflow-x:auto}.who{margin-left:auto}main{padding:12px}#tabs button{white-space:nowrap}
@@ -100,3 +101,10 @@ dialog::backdrop{background:rgba(19,33,44,.4)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .accept{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border-left:3px solid var(--navy)}
 .accept.aceptado{border-left-color:var(--ok)}.accept.incidencia{border-left-color:var(--red)}
+.btn.wide{width:100%}
+.link.dark{color:var(--navy);padding:0}
+.otp{font-size:24px;letter-spacing:.3em;text-align:center;font-variant-numeric:tabular-nums}
+#install{max-width:1280px;margin:0 auto;padding:12px 24px 0}
+.install{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-left:3px solid var(--teal);border-radius:6px;padding:10px 14px}
+@media (max-width:700px){#install{padding:10px 12px 0}}
+@media (display-mode:standalone){.top{padding-top:env(safe-area-inset-top)}}
