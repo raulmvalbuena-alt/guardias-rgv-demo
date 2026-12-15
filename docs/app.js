@@ -313,15 +313,38 @@ async function viewRevision() {
     h('div', { class: 'card' }, h('h2', {}, 'Cuadrante'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: vacante. Pulsa una casilla para cambiar el médico.'), h('div', { class: 'scroll' }, grid)));
 }
 
+const APP_URL = location.origin + location.pathname;
+const inviteMail = (to, bcc) => 'mailto:' + (to || '') + '?' + (bcc ? 'bcc=' + encodeURIComponent(bcc) + '&' : '') + 'subject=' + encodeURIComponent('Nueva app de guardias de RGV Salud') + '&body=' + encodeURIComponent(
+`Hola:
+
+A partir de ahora, la disponibilidad mensual para las guardias de urgencias se envía desde nuestra app, en lugar de por Word o correo.
+
+Cómo entrar:
+1. Abre ${APP_URL}
+2. Escribe este mismo correo, en el que recibes este mensaje.
+3. Te llegará un enlace de acceso. Ábrelo en el mismo navegador. No necesitas contraseña.
+
+En la app indicas tus límites del mes, marcas los módulos que te vienen bien y, cuando RGV lo publique, ves tu cuadrante. El plazo es el día 24 de cada mes.
+
+Cualquier duda, responde a este correo.
+
+Un saludo,
+Coordinación de guardias · RGV Salud`);
+
 async function viewMedicos() {
   const docs = must(await sb.from('doctors').select('*').order('code'));
   const save = async (d, patch) => { must(await sb.from('doctors').update(patch).eq('code', d.code)); toast('Guardado'); };
-  $app.replaceChildren(h('h1', {}, 'Médicos'), h('p', { class: 'sub' }, 'El correo vincula a cada médico con su acceso. En la demo, usa correos de prueba.'),
-    h('div', { class: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Código', 'Nombre', 'Correo', 'Sénior'].map((t) => h('th', {}, t)))),
+  const withMail = docs.filter((d) => d.email && d.active !== false);
+  $app.replaceChildren(
+    h('div', { class: 'row between' }, h('div', {}, h('h1', {}, 'Médicos'), h('p', { class: 'sub' }, 'El correo vincula a cada médico con su acceso. En la demo, usa correos de prueba.')),
+      withMail.length ? h('a', { class: 'btn', href: inviteMail('', withMail.map((d) => d.email).join(',')), style: 'display:inline-flex;align-items:center;text-decoration:none' }, `Invitar a todos (${withMail.length})`) : null),
+    h('div', { class: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Código', 'Nombre', 'Correo', 'Sénior', 'Invitación'].map((t) => h('th', {}, t)))),
       h('tbody', {}, docs.map((d) => h('tr', {}, h('td', {}, h('b', {}, d.code)),
         h('td', {}, h('input', { value: d.display_name, 'aria-label': 'Nombre de ' + d.code, onchange: (e) => save(d, { display_name: e.target.value }) })),
         h('td', {}, h('input', { type: 'email', value: d.email || '', 'aria-label': 'Correo de ' + d.code, onchange: (e) => save(d, { email: e.target.value || null }) })),
-        h('td', {}, h('input', { type: 'checkbox', checked: d.is_senior, 'aria-label': 'Sénior ' + d.code, onchange: (e) => save(d, { is_senior: e.target.checked }) }))))))));
+        h('td', {}, h('input', { type: 'checkbox', checked: d.is_senior, 'aria-label': 'Sénior ' + d.code, onchange: (e) => save(d, { is_senior: e.target.checked }) })),
+        h('td', {}, d.email ? h('a', { href: inviteMail(d.email), 'aria-label': 'Invitar a ' + d.code }, 'Invitar') : h('span', { class: 'note' }, 'Sin correo'))))))),
+    h('p', { class: 'note' }, 'La invitación se abre como borrador en tu programa de correo, para enviarla desde la cuenta de RGV. A todos se les envía en copia oculta.'));
 }
 
 boot();
