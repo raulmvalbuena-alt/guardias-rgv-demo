@@ -98,3 +98,5 @@ dialog::backdrop{background:rgba(19,33,44,.4)}
 @media (max-width:700px){.top{padding:0 12px}#tabs{order:3;flex-basis:100%;flex-wrap:nowrap;overflow-x:auto}.who{margin-left:auto}main{padding:12px}#tabs button{white-space:nowrap}
 .doc .head{flex-direction:column;align-items:flex-start}.sub.right{text-align:left}.foot .row{width:100%}.foot .btn{flex:1}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.accept{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border-left:3px solid var(--navy)}
+.accept.aceptado{border-left-color:var(--ok)}.accept.incidencia{border-left-color:var(--red)}

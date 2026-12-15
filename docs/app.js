@@ -56,7 +56,7 @@ async function boot() {
   if (!S.role) { $app.replaceChildren(h('div', { class: 'card login' }, h('h1', {}, 'Sin acceso'), h('p', { class: 'sub' }, 'Tu correo no está dado de alta en la demo. Pide a RGV que lo añada.'))); return; }
   S.mods = must(await sb.from('modules').select('*').order('sort'));
   S.periods = must(await sb.from('periods').select('*').order('start_date'));
-  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes'], ['revision', 'Revisión del cuadrante'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mis módulos']];
+  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes'], ['revision', 'Revisión de la programación'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mis módulos']];
   S.tab = S.tab || tabs[0][0];
   $tabs.replaceChildren(...tabs.map(([k, t]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; boot(); } }, t)));
   ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
@@ -189,6 +189,7 @@ async function viewCuadrante() {
   const rows = must(await sb.from('assignments').select('day,module,run_id').eq('doctor', S.code).order('day'));
   if (!rows.length) return $app.replaceChildren(h('h1', {}, 'Mis módulos'), h('div', { class: 'card' }, 'Todavía no hay ninguna programación confirmada con módulos tuyos.'));
   const runs = must(await sb.from('runs').select('id,period_id').in('id', [...new Set(rows.map((r) => r.run_id))]));
+  const accs = must(await sb.from('acceptances').select('*').eq('doctor', S.code));
   const mod = Object.fromEntries(S.mods.map((m) => [m.code, m]));
   const byRun = {};
   rows.forEach((r) => ((byRun[r.run_id] = byRun[r.run_id] || {})[r.day] = [...((byRun[r.run_id] || {})[r.day] || []), r.module]));
@@ -196,7 +197,8 @@ async function viewCuadrante() {
     const p = S.periods.find((x) => x.id === run.period_id), days = byRun[run.id];
     const list = Object.entries(days).sort(), hrs = rows.filter((r) => r.run_id === run.id).reduce((a, r) => a + mod[r.module].hours, 0);
     const nts = rows.filter((r) => r.run_id === run.id && mod[r.module].block === 'N').length;
-    return h('div', {}, h('p', { class: 'sub' }, `${p ? p.name : ''} · programación confirmada`),
+    const acc = accs.find((a) => a.run_id === run.id);
+    return h('div', {}, h('p', { class: 'sub' }, `${p ? p.name : ''} · programación confirmada`), acceptBox(run, acc),
       h('div', { class: 'kpis' }, h('div', { class: 'kpi' }, h('b', {}, hrs + ' h'), h('span', {}, 'horas')), h('div', { class: 'kpi' }, h('b', {}, rows.filter((r) => r.run_id === run.id).length), h('span', {}, 'módulos')), h('div', { class: 'kpi' }, h('b', {}, nts), h('span', {}, nts === 1 ? 'noche' : 'noches'))),
       h('div', { class: 'card flush' }, h('div', { class: 'mine head-row' }, h('span', {}, 'Día'), ticks(), h('span', { class: 'r' }, 'Horas')),
         list.map(([d, ms]) => { ms.sort((x, y) => mod[x].sort - mod[y].sort); const a = mod[ms[0]], z = mod[ms[ms.length - 1]], end = (z.start_hour + z.hours) % 24, dd = D(d);
@@ -205,6 +207,32 @@ async function viewCuadrante() {
               h('small', {}, `${ms.join(' + ')} · ${hh(a.start_hour)}:00–${hh(end)}:00`)),
             h('b', { class: 'r' }, ms.reduce((x, c) => x + mod[c].hours, 0) + ' h')); })));
   }));
+}
+
+
+// El profesional acepta los módulos propuestos o comunica una incidencia
+function acceptBox(run, acc) {
+  const send = async (status, comment) => {
+    must(await sb.from('acceptances').upsert({ run_id: run.id, doctor: S.code, status, comment: comment || null, updated_at: new Date().toISOString() }));
+    toast(status === 'aceptado' ? 'Has aceptado estos módulos' : 'Incidencia enviada a RGV'); viewCuadrante();
+  };
+  const incid = () => {
+    const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+    const ta = h('textarea', { id: 'inc', rows: 4, required: true });
+    dlg.replaceChildren(h('h2', {}, 'Comunicar una incidencia'), h('p', { class: 'note' }, 'Indica qué módulos no puedes hacer o qué quieres cambiar. RGV buscará otro profesional.'),
+      h('div', { class: 'field' }, h('label', { for: 'inc' }, 'Detalle'), ta),
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => { if (!ta.value.trim()) return ta.focus(); dlg.close(); send('incidencia', ta.value.trim()); } }, 'Enviar a RGV'),
+        h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Cancelar')));
+    dlg.showModal();
+  };
+  const when = acc ? new Date(acc.updated_at).toLocaleString('es-ES') : '';
+  return h('section', { class: 'sec accept ' + (acc ? acc.status : 'pend') },
+    h('div', {}, h('b', {}, !acc ? 'Revisa y acepta estos módulos' : acc.status === 'aceptado' ? 'Has aceptado estos módulos' : 'Has comunicado una incidencia'),
+      h('div', { class: 'note' }, !acc ? 'Son los que RGV te propone entre los que ofreciste. Si alguno no te encaja, coméntalo y buscaremos otro profesional.'
+        : acc.status === 'aceptado' ? 'Aceptado el ' + when + '.' : `Enviada el ${when}: "${acc.comment || ''}"`)),
+    h('div', { class: 'row' },
+      !acc || acc.status !== 'aceptado' ? h('button', { class: 'btn', type: 'button', onclick: () => send('aceptado') }, 'Acepto estos módulos') : null,
+      h('button', { class: 'btn sec', type: 'button', onclick: incid }, acc && acc.status === 'incidencia' ? 'Cambiar la incidencia' : 'Comunicar una incidencia')));
 }
 
 // ---------- RGV ----------
@@ -256,6 +284,7 @@ async function viewRevision() {
   const runs = must(await sb.from('runs').select('*').eq('period_id', p.id).in('status', ['ok', 'publicado']).order('id'));
   if (!runs.length) return $app.replaceChildren(h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Revisión'), pick), h('div', { class: 'card' }, 'No hay propuestas para este periodo. Genera una desde el Panel.'));
   const run = runs.find((r) => r.id === S.runId) || runs.find((r) => r.status === 'publicado') || runs[0]; S.runId = run.id;
+  const accs = must(await sb.from('acceptances').select('*').eq('run_id', run.id));
   const [asg, appr, conf, docs, prefs] = await Promise.all([sb.from('assignments').select('*').eq('run_id', run.id), sb.from('approvals').select('*').eq('run_id', run.id).order('id'),
     sb.from('conflicts').select('*').eq('run_id', run.id), sb.from('doctors').select('*').order('code'), sb.from('prefs').select('*').eq('period_id', p.id)].map((q) => q.then(must)));
   const days = daysOf(p), g = {}; asg.forEach((a) => (g[a.day + '|' + a.module] = a));
@@ -310,6 +339,13 @@ async function viewRevision() {
           : h('span', { class: 'badge ' + (a.decision === 'aprobado' ? 'ok' : 'warn') }, a.decision === 'aprobado' ? 'Validado' : 'Proponer a otro en la tabla'))) : h('p', { class: 'note' }, 'Nada pendiente.')),
       h('div', { class: 'card' }, h('h2', {}, 'Peticiones incompatibles'), conf.length ? conf.map((c) => h('p', { class: 'note' }, c.detail)) : h('p', { class: 'note' }, 'Ninguna.')),
       h('div', { class: 'card' }, h('h2', {}, 'Por encima de su máximo (' + MES[D(p.start_date).getMonth()] + ')'), over.length ? h('table', {}, h('tbody', {}, over.map(([c, hh]) => h('tr', {}, h('td', {}, h('b', {}, c)), h('td', {}, `${hh} h de ${pf[c].hours_max} h`), h('td', {}, '+' + (hh - pf[c].hours_max) + ' h'))))) : h('p', { class: 'note' }, 'Nadie supera su máximo.'))),
+    run.status === 'publicado' ? (() => { const who = [...new Set(asg.filter((a) => a.doctor).map((a) => a.doctor))].sort(), am = Object.fromEntries(accs.map((a) => [a.doctor, a]));
+      const nOk = who.filter((c) => am[c] && am[c].status === 'aceptado').length, nInc = who.filter((c) => am[c] && am[c].status === 'incidencia').length;
+      return h('div', { class: 'card' }, h('h2', {}, `Aceptación de los profesionales · ${nOk} de ${who.length} aceptados${nInc ? ' · ' + nInc + ' con incidencia' : ''}`),
+        h('div', { class: 'scroll' }, h('table', {}, h('tbody', {}, who.map((c) => { const a = am[c];
+          return h('tr', {}, h('td', {}, h('b', {}, c)), h('td', {}, h('span', { class: 'badge ' + (!a ? '' : a.status === 'aceptado' ? 'ok' : 'err') }, !a ? 'Sin respuesta' : a.status === 'aceptado' ? 'Aceptado' : 'Incidencia')),
+            h('td', { class: 'note' }, a ? [a.comment, new Date(a.updated_at).toLocaleString('es-ES')].filter(Boolean).join(' · ') : '')); })))));
+    })() : null,
     h('div', { class: 'card' }, h('h2', {}, 'Programación de módulos'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: módulo sin cubrir. Pulsa una casilla para proponerlo a otro profesional.'), h('div', { class: 'scroll' }, grid)));
 }
 
