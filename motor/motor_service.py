@@ -9,10 +9,15 @@ Variables de entorno: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, MOTOR_SECONDS (op
 import os, sys, json, datetime as dt, urllib.request, urllib.parse
 from ortools.sat.python import cp_model
 
+if not os.environ.get('SUPABASE_URL') or not os.environ.get('SUPABASE_SERVICE_ROLE_KEY'):
+    print('Faltan los secretos SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY: el motor no se ejecuta.')
+    sys.exit(0)
 URL = os.environ['SUPABASE_URL'].rstrip('/') + '/rest/v1/'
 KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
 SECONDS = float(os.environ.get('MOTOR_SECONDS', '90'))
-H = {'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json'}
+H = {'apikey': KEY, 'Content-Type': 'application/json'}
+if KEY.startswith('eyJ'):  # clave service_role antigua (JWT); las nuevas sb_secret_ van solo en apikey
+    H['Authorization'] = 'Bearer ' + KEY
 
 
 def api(method, path, body=None, prefer=None):
