@@ -116,6 +116,17 @@ async function viewDatos() {
   $app.replaceChildren(h('h1', {}, 'Mis datos y límites'), h('p', { class: 'sub' }, `${p.name} · ${fmt(p.start_date)} a ${fmt(p.end_date)} · plazo de entrega ${fmt(p.deadline)}`), form);
 }
 
+const X = (hr) => ((hr - 8 + 24) % 24) / 24 * 100;
+const PAIRS = new Set(['M1|T1', 'M2|T2A', 'M2|T2B', 'M3|T2A', 'M3|T2B', 'M4|T2C']);
+const hh = (n) => String(n).padStart(2, '0');
+const ticks = () => h('div', { class: 'ticks', 'aria-hidden': 'true' }, [8, 12, 16, 20, 0, 4].map((t) => h('span', { style: `left:${X(t)}%` }, hh(t))));
+// Lo máximo que el motor podría asignar un día: un módulo suelto o una pareja permitida
+function maxDay(on) {
+  let best = 0; const ms = S.mods.filter((m) => on(m.code));
+  ms.forEach((a) => { best = Math.max(best, a.hours); ms.forEach((b) => { if (PAIRS.has(a.code + '|' + b.code) || (a.block === 'T' && b.block === 'N')) best = Math.max(best, a.hours + b.hours); }); });
+  return best;
+}
+
 async function viewCalendario() {
   const p = openPeriod();
   if (!p) return $app.replaceChildren(h('div', { class: 'card' }, 'No hay ningún periodo abierto.'));
@@ -126,36 +137,52 @@ async function viewCalendario() {
   const night = (d) => marked(d, 'N1') || marked(d, 'N2');
   const check = (d) => checkDay(new Set(S.mods.map((m) => m.code).filter((m) => marked(d, m))), (k) => night(addDays(d, k)));
   S.sel = Math.min(S.sel, days.length - 1);
-  const d = days[S.sel], cs = check(d);
-  let tm = 0, th = 0, tn = 0, tr = 0;
-  days.forEach((x) => { S.mods.forEach((m) => { if (eff(x, m.code)) { tm++; th += m.hours; if (m.block === 'N') tn++; } }); if (check(x).msgs.some((y) => y[0] === 'r')) tr++; });
+  const d = days[S.sel], cs = check(d), dd = D(d);
+  let th = 0, tn = 0, tr = 0;
+  days.forEach((x) => { S.mods.forEach((m) => { if (eff(x, m.code)) { th += m.hours; if (m.block === 'N') tn++; } }); if (check(x).msgs.some((y) => y[0] === 'r')) tr++; });
+  const save = async (patch) => { must(await sb.from('prefs').upsert({ ...pref, ...patch, updated_at: new Date().toISOString() })); viewCalendario(); };
   const toggle = async (m) => {
-    const key = d + '|' + m, now = eff(d, m);
-    const want = !now, explicitDefault = want === full;
-    if (explicitDefault) must(await sb.from('availability').delete().match({ period_id: p.id, doctor: S.code, day: d, module: m }));
+    const now = eff(d, m), want = !now;
+    if (want === full) must(await sb.from('availability').delete().match({ period_id: p.id, doctor: S.code, day: d, module: m }));
     else must(await sb.from('availability').upsert({ period_id: p.id, doctor: S.code, day: d, module: m, available: want }));
     viewCalendario();
   };
-  const strip = h('div', { class: 'days', role: 'list' }, days.map((x, i) => {
-    const c = check(x), any = S.mods.some((m) => eff(x, m.code)), dd = D(x);
-    const col = c.msgs.some((y) => y[0] === 'r') ? 'var(--red)' : c.msgs.length ? 'var(--org)' : any ? '#4CAF50' : 'transparent';
-    return h('button', { type: 'button', role: 'listitem', class: 'day' + (dd.getDay() % 6 === 0 ? ' we' : ''), 'aria-current': i === S.sel ? 'true' : null, 'aria-label': fmt(x), onclick: () => { S.sel = i; viewCalendario(); } },
-      h('small', {}, DOW[dd.getDay()]), h('b', {}, dd.getDate()), h('span', { class: 'dot', style: 'background:' + col }));
-  }));
-  const blocks = [['MAÑANA', 'M'], ['TARDE', 'T'], ['NOCHE', 'N']].map(([n, b]) => [h('div', { class: 'blk' }, n), h('div', { class: 'mods' },
-    S.mods.filter((m) => m.block === b).map((m) => { const on = eff(d, m.code), k = cs.red[m.code] ? 'r' : cs.ora[m.code] ? 'o' : on ? 'g' : map[d + '|' + m.code] === false ? 'x' : '';
-      return h('button', { type: 'button', class: 'mod ' + k, 'aria-pressed': String(on), onclick: () => toggle(m.code) }, h('b', {}, m.code), h('span', {}, m.label), h('span', {}, on ? 'Disponible' : 'No disponible')); }))]);
-  const dd = D(d);
-  $app.replaceChildren(
-    h('h1', {}, 'Mi disponibilidad'),
-    h('p', { class: 'sub' }, `${p.name} · Toca cada módulo para marcarlo. ${full ? 'Tienes disponibilidad completa: marca solo lo que NO puedes.' : 'Lo que no marques cuenta como No disponible.'}`),
-    h('div', { class: 'card' }, strip, h('h2', {}, `${DOWL[dd.getDay()]} ${dd.getDate()} de ${MES[dd.getMonth()]}`),
-      cs.msgs.map(([t, x]) => h('div', { class: 'warn ' + t }, x)), blocks),
-    h('div', { class: 'kpis' }, h('div', { class: 'kpi' }, h('b', {}, tm), h('span', {}, 'módulos disponibles')), h('div', { class: 'kpi' }, h('b', {}, th + ' h'), h('span', {}, 'horas disponibles')),
-      h('div', { class: 'kpi' }, h('b', {}, tn), h('span', {}, 'noches disponibles')), h('div', { class: 'kpi' + (tr ? ' red' : '') }, h('b', {}, tr), h('span', {}, 'días con incompatibilidades'))),
-    h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: async () => {
-      must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); toast('Preferencias enviadas a RGV'); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV'),
-      h('span', { class: 'note' }, pref.submitted_at ? 'Enviadas el ' + new Date(pref.submitted_at).toLocaleString('es-ES') : 'Aún no enviadas')));
+  // Calendario mensual (semanas de lunes a domingo)
+  const lead = (D(days[0]).getDay() + 6) % 7;
+  const cal = h('div', { class: 'month' },
+    ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((x) => h('span', { class: 'dow', 'aria-hidden': 'true' }, x)),
+    RANGE(1, lead).map(() => h('span', {})),
+    days.map((x, i) => {
+      const c = check(x), bad = c.msgs.some((y) => y[0] === 'r'), xd = D(x);
+      const seg = (b) => h('i', { class: 'seg ' + b + (S.mods.some((m) => m.block === b && eff(x, m.code)) ? ' on' : '') });
+      return h('button', { type: 'button', class: 'cday' + (xd.getDay() % 6 === 0 ? ' we' : '') + (bad ? ' bad' : ''), 'aria-current': i === S.sel ? 'true' : null,
+        'aria-label': `${DOWL[xd.getDay()]} ${xd.getDate()}${bad ? ', con incompatibilidades' : ''}`, onclick: () => { S.sel = i; viewCalendario(); } },
+        h('b', {}, xd.getDate()), h('span', { class: 'segs' }, seg('M'), seg('T'), seg('N')));
+    }));
+  // Cinta de 24 h del día
+  const ribbon = h('div', { class: 'ribbon' }, h('span', {}), ticks(),
+    S.mods.map((m) => { const on = eff(d, m.code), end = (m.start_hour + m.hours) % 24;
+      const k = cs.red[m.code] ? ' r' : on ? ' on ' + m.block : '', pend = cs.ora[m.code] ? ' pend' : '';
+      return [h('span', { class: 'lane-code' }, m.code), h('div', { class: 'lane' },
+        h('button', { type: 'button', class: 'bar' + k + pend, style: `left:${X(m.start_hour)}%;width:${m.hours / 24 * 100}%`, 'aria-pressed': String(on),
+          'aria-label': `${m.code} ${hh(m.start_hour)}–${hh(end)} h: ${on ? 'disponible' : 'no disponible'}`, onclick: () => toggle(m.code) }, `${hh(m.start_hour)}–${hh(end)}`))]; }));
+  const best = maxDay((m) => eff(d, m));
+  $app.replaceChildren(h('div', { class: 'doc' },
+    h('div', { class: 'head' }, h('div', {}, h('p', { class: 'sub' }, `RGV Salud · Urgencias · ${S.code}`), h('h1', {}, 'Disponibilidad · ' + p.name)),
+      p.deadline ? h('p', { class: 'sub right' }, 'Cierre ' + fmt(p.deadline)) : null),
+    h('section', { class: 'sec row between' }, h('div', {}, h('b', {}, 'Disponibilidad completa'), h('div', { class: 'note' }, 'Todo disponible; marcas solo las excepciones')),
+      h('button', { type: 'button', class: 'switch', 'aria-pressed': String(full), 'aria-label': 'Disponibilidad completa', onclick: () => save({ full_availability: !full }) }, h('i'))),
+    h('section', { class: 'sec' }, cal),
+    h('section', { class: 'sec' },
+      h('div', { class: 'row between' }, h('h2', {}, `${DOWL[dd.getDay()]} ${dd.getDate()} de ${MES[dd.getMonth()]}`), h('span', { class: 'note' }, best ? `Máximo posible: ${best} h` : 'Sin disponibilidad')),
+      h('p', { class: 'hint' }, 'Marca todo lo que te venga bien. Te asignaremos como mucho un turno de mañana, uno de tarde y uno de noche.'),
+      ribbon,
+      cs.msgs.map(([t, x]) => h('div', { class: 'warn ' + t }, h('i'), x))),
+    h('section', { class: 'sec foot' },
+      h('div', { class: 'stats' }, h('div', {}, h('b', {}, th), 'h disponibles'), h('div', {}, h('b', {}, tn), 'noches'), h('div', { class: tr ? 'bad' : '' }, h('b', {}, tr), 'a revisar')),
+      h('div', { class: 'row' }, h('span', { class: 'note' }, pref.submitted_at ? 'Enviadas el ' + new Date(pref.submitted_at).toLocaleString('es-ES') : 'Aún no enviadas'),
+        h('button', { class: 'btn', type: 'button', onclick: async () => {
+          must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); toast('Preferencias enviadas a RGV'); viewCalendario(); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV')))));
 }
 
 async function viewCuadrante() {
@@ -171,9 +198,12 @@ async function viewCuadrante() {
     const nts = rows.filter((r) => r.run_id === run.id && mod[r.module].block === 'N').length;
     return h('div', {}, h('p', { class: 'sub' }, `${p ? p.name : ''} · publicado por RGV`),
       h('div', { class: 'kpis' }, h('div', { class: 'kpi' }, h('b', {}, hrs + ' h'), h('span', {}, 'horas')), h('div', { class: 'kpi' }, h('b', {}, rows.filter((r) => r.run_id === run.id).length), h('span', {}, 'módulos')), h('div', { class: 'kpi' }, h('b', {}, nts), h('span', {}, nts === 1 ? 'noche' : 'noches'))),
-      h('div', { class: 'card scroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Día'), h('th', {}, 'Módulos'), h('th', {}, 'Horario'), h('th', {}, 'Horas'))),
-        h('tbody', {}, list.map(([d, ms]) => { ms.sort((a, b) => mod[a].sort - mod[b].sort); const a = mod[ms[0]], z = mod[ms[ms.length - 1]], end = (z.start_hour + z.hours) % 24;
-          return h('tr', {}, h('td', {}, fmt(d)), h('td', {}, ms.join(' + ')), h('td', {}, `${String(a.start_hour).padStart(2, '0')}–${String(end).padStart(2, '0')} h`), h('td', {}, ms.reduce((s, m) => s + mod[m].hours, 0) + ' h')); })))));
+      h('div', { class: 'card flush' }, h('div', { class: 'mine head-row' }, h('span', {}, 'Día'), ticks(), h('span', { class: 'r' }, 'Horas')),
+        list.map(([d, ms]) => { ms.sort((x, y) => mod[x].sort - mod[y].sort); const a = mod[ms[0]], z = mod[ms[ms.length - 1]], end = (z.start_hour + z.hours) % 24, dd = D(d);
+          return h('div', { class: 'mine' }, h('span', {}, h('b', {}, dd.getDate()), ' ', DOW[dd.getDay()].toLowerCase()),
+            h('div', {}, h('div', { class: 'lane' }, ms.map((c) => h('i', { class: 'bar on ' + mod[c].block, style: `left:${X(mod[c].start_hour)}%;width:${mod[c].hours / 24 * 100}%` }))),
+              h('small', {}, `${ms.join(' + ')} · ${hh(a.start_hour)}:00–${hh(end)}:00`)),
+            h('b', { class: 'r' }, ms.reduce((x, c) => x + mod[c].hours, 0) + ' h')); })));
   }));
 }
 
@@ -248,9 +278,9 @@ async function viewRevision() {
         h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Cancelar')));
     dlg.showModal();
   };
-  const grid = h('table', { class: 'sched' }, h('thead', {}, h('tr', {}, h('th', {}, 'Día'), S.mods.map((m) => h('th', { class: m.block === 'T' ? 't' : m.block === 'N' ? 'n' : '' }, m.code)))),
+  const grid = h('table', { class: 'sched' }, h('thead', {}, h('tr', {}, h('th', {}, 'Día'), S.mods.map((m) => h('th', { class: 'h' + m.block }, m.code)))),
     h('tbody', {}, days.map((d) => h('tr', { class: D(d).getDay() % 6 === 0 ? 'we' : '' }, h('td', { class: 'd' }, fmt(d)),
-      S.mods.map((m) => { const a = g[d + '|' + m.code]; const c = !a || !a.doctor ? 'v' : a.senior_ref ? 's' : '';
+      S.mods.map((m) => { const a = g[d + '|' + m.code]; const c = 'b' + m.block + (!a || !a.doctor ? ' v' : a.senior_ref ? ' s' : '');
         return h('td', { class: c }, h('button', { type: 'button', 'aria-label': `${fmt(d)} ${m.code}: ${a && a.doctor ? a.doctor : 'vacante'}. Cambiar`, onclick: () => editCell(d, m.code) }, a && a.doctor ? a.doctor : 'Vacante')); })))));
   const decide = async (id, v) => { must(await sb.from('approvals').update({ decision: v }).eq('id', id)); viewRevision(); };
   const publish = async () => {
@@ -280,7 +310,7 @@ async function viewRevision() {
           : h('span', { class: 'badge ' + (a.decision === 'aprobado' ? 'ok' : 'warn') }, a.decision === 'aprobado' ? 'Aprobado' : 'Reasignar en la tabla'))) : h('p', { class: 'note' }, 'Nada pendiente.')),
       h('div', { class: 'card' }, h('h2', {}, 'Peticiones incompatibles'), conf.length ? conf.map((c) => h('p', { class: 'note' }, c.detail)) : h('p', { class: 'note' }, 'Ninguna.')),
       h('div', { class: 'card' }, h('h2', {}, 'Por encima de su máximo (' + MES[D(p.start_date).getMonth()] + ')'), over.length ? h('table', {}, h('tbody', {}, over.map(([c, hh]) => h('tr', {}, h('td', {}, h('b', {}, c)), h('td', {}, `${hh} h de ${pf[c].hours_max} h`), h('td', {}, '+' + (hh - pf[c].hours_max) + ' h'))))) : h('p', { class: 'note' }, 'Nadie supera su máximo.'))),
-    h('div', { class: 'card' }, h('h2', {}, 'Cuadrante'), h('p', { class: 'note' }, 'Verde: referente sénior del bloque. Rojo: vacante. Pulsa una casilla para cambiar el médico.'), h('div', { class: 'scroll' }, grid)));
+    h('div', { class: 'card' }, h('h2', {}, 'Cuadrante'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: vacante. Pulsa una casilla para cambiar el médico.'), h('div', { class: 'scroll' }, grid)));
 }
 
 async function viewMedicos() {
