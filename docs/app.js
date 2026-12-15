@@ -1,4 +1,5 @@
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+// Librerías servidas desde la propia web (vendor/), con versión fija: sin dependencias de CDN de terceros
+const { createClient } = window.supabase;
 
 const sb = createClient(window.APP_CONFIG.SUPABASE_URL, window.APP_CONFIG.SUPABASE_KEY);
 const $app = document.getElementById('app'), $tabs = document.getElementById('tabs');

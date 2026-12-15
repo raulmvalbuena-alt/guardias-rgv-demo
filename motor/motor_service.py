@@ -149,7 +149,8 @@ def solve(run):
     over = sum(max(0, hours[c] - prefs[c]['hours_max']) for c in DOCS if prefs[c]['hours_max'] is not None)
     vacant = [(d, k) for d in days for k in mods if (d, k) not in asg]
     summary = {'covered': len(asg), 'total': len(days) * len(mods), 'vacant_hours': sum(mods[k]['hours'] for _, k in vacant),
-               'over_hours': over, 'violations': 0, 'doctors_with_prefs': len(DOCS), 'hours': hours}
+               'over_hours': over, 'violations': 0, 'doctors_with_prefs': len(DOCS)}
+    # Las horas por profesional NO van en el resumen: los profesionales pueden leer el resumen de una programación confirmada
     return rows, approvals, summary
 
 
@@ -170,7 +171,7 @@ def main():
             print('Run', run['id'], 'ok', {k: v for k, v in summary.items() if k != 'hours'})
         except Exception as e:
             api('PATCH', 'runs?id=eq.%d' % run['id'], {'status': 'error', 'error': str(e)[:500]})
-            print('Run', run['id'], 'error', e, file=sys.stderr)
+            print('Run', run['id'], 'error', type(e).__name__, file=sys.stderr)  # detalle solo en la base de datos: los logs de Actions son públicos
 
 
 if __name__ == '__main__':

@@ -1,0 +1,34 @@
+# Seguridad: estado y pendientes
+
+Última revisión: 15/12/2026. Repetirla antes de cada paso a datos reales.
+
+## Corregido en esta revisión
+- **Roles solo con correo verificado.** `is_rgv()` y `my_code()` leen el correo confirmado de `auth.users`, no el del token. Un usuario con correo sin confirmar no obtiene permisos de RGV ni de profesional. Un profesional dado de baja (`active = false`) pierde el acceso.
+- **Cambios que se salían del periodo abierto.** Al editar disponibilidad o preferencias, la fila resultante también tiene que estar en un periodo abierto. Antes se podía mover a un periodo cerrado. Lo mismo con las aceptaciones.
+- **Privilegios mínimos.** Se retiran TRUNCATE, TRIGGER y REFERENCES a `anon` y `authenticated`.
+- **Horas de otros profesionales.** El motor ya no las guarda en el resumen de la programación, que cada profesional puede leer.
+- **Logs públicos de GitHub Actions.** El motor solo escribe el tipo de error. El detalle queda en la base de datos.
+- **Librerías de terceros.** supabase-js 2.120.1 y SheetJS 0.18.5 se sirven desde `docs/vendor/` con versión fija, no desde un CDN.
+- **Política de seguridad de contenido (CSP)** en `index.html`. Solo admite scripts propios y conexiones a nuestro Supabase. Además, `Referrer-Policy: no-referrer`.
+- **Workflow** con `permissions: contents: read`.
+
+## Ya estaba bien
+- RLS activa en todas las tablas. Sin sesión (`anon`) no se lee nada.
+- Cada profesional solo ve sus preferencias, su disponibilidad y sus módulos de programaciones confirmadas. Las validaciones, peticiones y datos de otros son solo para RGV.
+- La clave `service_role` solo está en los secretos de GitHub Actions, nunca en el código ni en el historial.
+- Sin nombres reales en el repositorio: solo códigos P01–P17. La tabla de equivalencias la guarda RGV.
+- La web no inserta HTML: todo el texto se escribe como texto, así que no hay XSS por comentarios o nombres.
+- Supabase en la UE (París).
+
+## Pendiente de configurar en el panel de Supabase (manual)
+- [ ] Authentication → URL Configuration: *Site URL* y *Redirect URLs* solo con la dirección de GitHub Pages, sin comodines.
+- [ ] Authentication → Providers → Email: *Confirm email* y *Secure email change* activados.
+- [ ] Authentication → Rate limits: límites de correos y de verificaciones razonables.
+- [ ] SMTP propio. Para producción, con el dominio de RGV y SPF/DKIM.
+
+## Riesgos aceptados en la demo (revisar antes de producción)
+- **Cualquiera puede pedir un enlace y crear un usuario.** No ve nada, porque no está en `doctors` ni en `rgv_admins`, pero ocupa cupo de correos. En producción se podría desactivar el registro abierto y dar de alta a los profesionales desde RGV.
+- **El acceso depende del buzón de correo.** El buzón de RGV debe tener verificación en dos pasos.
+- **SheetJS 0.18.5 tiene vulnerabilidades conocidas al *leer* ficheros.** La app solo los *escribe*. Si algún día importa Excel, actualizar a la versión de cdn.sheetjs.com.
+- **Plan gratuito de Supabase.** Sin copias de seguridad diarias y con pausa por inactividad. Para producción: plan de pago o proyecto de RGV, contrato de encargado de tratamiento (RGPD) y registro de actividades.
+- **Repositorio público.** Correcto mientras solo haya códigos. Los logs de Actions también son públicos.
