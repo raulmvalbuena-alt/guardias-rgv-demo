@@ -160,9 +160,12 @@ const PAIRS = new Set(['M1|T1', 'M2|T2A', 'M2|T2B', 'M3|T2A', 'M3|T2B', 'M4|T2C'
 const hh = (n) => String(n).padStart(2, '0');
 const ticks = () => h('div', { class: 'ticks', 'aria-hidden': 'true' }, [8, 12, 16, 20, 0, 4].map((t) => h('span', { style: `left:${X(t)}%` }, hh(t))));
 // Lo máximo que el motor podría asignar un día: un módulo suelto o una pareja permitida
-function maxDay(on) {
-  let best = 0; const ms = S.mods.filter((m) => on(m.code));
-  ms.forEach((a) => { best = Math.max(best, a.hours); ms.forEach((b) => { if (PAIRS.has(a.code + '|' + b.code) || (a.block === 'T' && b.block === 'N')) best = Math.max(best, a.hours + b.hours); }); });
+// Lo máximo que se le podría proponer un día: un módulo suelto o una pareja permitida que acepte y quepa en su jornada máxima
+function maxDay(on, pref = {}) {
+  let best = 0; const ms = S.mods.filter((m) => on(m.code)), lim = pref.max_continuous || 17;
+  ms.forEach((a) => { best = Math.max(best, a.hours); ms.forEach((b) => {
+    const mt = PAIRS.has(a.code + '|' + b.code) && pref.accept_mt !== false, tn = a.block === 'T' && b.block === 'N' && pref.accept_tn !== false;
+    if ((mt || tn) && a.hours + b.hours <= lim) best = Math.max(best, a.hours + b.hours); }); });
   return best;
 }
 
@@ -171,14 +174,16 @@ async function viewCalendario() {
   if (!p) return $app.replaceChildren(h('div', { class: 'card' }, 'No hay ningún periodo abierto.'));
   const { pref, map } = await loadMine(p);
   const days = daysOf(p), full = !!pref.full_availability;
-  const eff = (d, m) => { const v = map[d + '|' + m]; return v === undefined ? full : v; };
+  const noNights = pref.max_nights === 0;
+  // Con 0 noches máximas, las noches no cuentan como disponibles aunque tenga disponibilidad completa
+  const eff = (d, m) => { const v = map[d + '|' + m]; if (noNights && m[0] === 'N') return false; return v === undefined ? full : v; };
   const marked = (d, m) => map[d + '|' + m] === true;
   const night = (d) => marked(d, 'N1') || marked(d, 'N2');
   const check = (d) => checkDay(new Set(S.mods.map((m) => m.code).filter((m) => marked(d, m))), (k) => night(addDays(d, k)));
   S.sel = Math.min(S.sel, days.length - 1);
   const d = days[S.sel], cs = check(d), dd = D(d);
   let th = 0, tn = 0, tr = 0;
-  days.forEach((x) => { S.mods.forEach((m) => { if (eff(x, m.code)) { th += m.hours; if (m.block === 'N') tn++; } }); if (check(x).msgs.some((y) => y[0] === 'r')) tr++; });
+  days.forEach((x) => { th += maxDay((m) => eff(x, m), pref); if (eff(x, 'N1') || eff(x, 'N2')) tn++; if (check(x).msgs.some((y) => y[0] === 'r')) tr++; });
   const save = async (patch) => { must(await sb.from('prefs').upsert({ ...pref, ...patch, updated_at: new Date().toISOString() })); viewCalendario(); };
   const toggle = async (m) => {
     const now = eff(d, m), want = !now;
@@ -205,7 +210,7 @@ async function viewCalendario() {
       return [h('span', { class: 'lane-code' }, m.code), h('div', { class: 'lane' },
         h('button', { type: 'button', class: 'bar' + k + pend, style: `left:${X(m.start_hour)}%;width:${m.hours / 24 * 100}%`, 'aria-pressed': String(on),
           'aria-label': `${m.code} ${hh(m.start_hour)}–${hh(end)} h: ${on ? 'disponible' : 'no disponible'}`, onclick: () => toggle(m.code) }, `${hh(m.start_hour)}–${hh(end)}`))]; }));
-  const best = maxDay((m) => eff(d, m));
+  const best = maxDay((m) => eff(d, m), pref);
   $app.replaceChildren(h('div', { class: 'doc' },
     h('div', { class: 'head' }, h('div', {}, h('p', { class: 'sub' }, `RGV Salud · Urgencias · ${S.code}`), h('h1', {}, 'Mi disponibilidad · ' + p.name)),
       p.deadline ? h('p', { class: 'sub right' }, 'Antes del ' + fmt(p.deadline) + ', si puedes') : null),
@@ -216,9 +221,10 @@ async function viewCalendario() {
       h('div', { class: 'row between' }, h('h2', {}, `${DOWL[dd.getDay()]} ${dd.getDate()} de ${MES[dd.getMonth()]}`), h('span', { class: 'note' }, best ? `Máximo posible: ${best} h` : 'Sin disponibilidad')),
       h('p', { class: 'hint' }, 'Marca todo lo que quieras ofrecer. Cada día te propondremos como máximo un módulo de mañana, uno de tarde y uno de noche, y solo entre los que marques.'),
       ribbon,
+      noNights ? h('div', { class: 'warn o' }, h('i'), 'Tu máximo de noches es 0: no se te propondrán noches. Puedes cambiarlo en Mis preferencias.') : null,
       cs.msgs.map(([t, x]) => h('div', { class: 'warn ' + t }, h('i'), x))),
     h('section', { class: 'sec foot' },
-      h('div', { class: 'stats' }, h('div', {}, h('b', {}, th), 'h disponibles'), h('div', {}, h('b', {}, tn), 'noches'), h('div', { class: tr ? 'bad' : '' }, h('b', {}, tr), 'a revisar')),
+      h('div', { class: 'stats' }, h('div', {}, h('b', {}, th), 'h máx. posibles'), h('div', {}, h('b', {}, tn), 'días con noche'), h('div', { class: tr ? 'bad' : '' }, h('b', {}, tr), 'a revisar')),
       h('div', { class: 'row' }, h('span', { class: 'note' }, pref.submitted_at ? 'Enviada el ' + new Date(pref.submitted_at).toLocaleString('es-ES') : 'Aún no enviada'),
         h('button', { class: 'btn', type: 'button', onclick: async () => {
           must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); toast('Disponibilidad enviada a RGV'); viewCalendario(); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV')))));
