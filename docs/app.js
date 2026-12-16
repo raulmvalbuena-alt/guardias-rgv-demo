@@ -188,6 +188,11 @@ async function viewCalendario() {
       if (tHoy.length && mMan.length) { tHoy.forEach((m) => (c.red[m] = 1)); c.msgs.push(['r', 'Tarde hasta las 22 h y M1/M2 a las 08 h del día siguiente: dijiste que no lo aceptas, así que solo se te propondrá una de las dos.']); }
       if (T_.some((m) => marked(pv, m))) ['M1', 'M2'].filter((m) => marked(d, m)).forEach((m) => (c.red[m] = 1));
     }
+    // No acepta 2 noches seguidas: deja de ser "revisión de RGV" y pasa a aviso rojo
+    if (pref.accept_2nights === false && night(d) && (night(addDays(d, -1)) || night(addDays(d, 1)))) {
+      c.msgs = c.msgs.filter(([, t]) => !t.startsWith('2 noches seguidas')); ['N1', 'N2'].forEach((m) => { delete c.ora[m]; if (marked(d, m)) c.red[m] = 1; });
+      c.msgs.push(['r', 'Noche también el día anterior o el siguiente: dijiste que no aceptas 2 noches seguidas, así que solo se te propondrá una de cada dos.']);
+    }
     // "Quiero todos los que marco" con varias mañanas o varias tardes el mismo día
     if (pref.mode === 'todos' && (M_.filter((m) => marked(d, m)).length > 1 || T_.filter((m) => marked(d, m)).length > 1))
       c.msgs.push(['r', 'Con «Quiero todos los que marco», marca una sola mañana y una sola tarde. Si son alternativas, elige «Me vale cualquiera» en Mis preferencias.']);
