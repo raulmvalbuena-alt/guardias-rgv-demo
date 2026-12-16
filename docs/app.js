@@ -179,7 +179,20 @@ async function viewCalendario() {
   const eff = (d, m) => { const v = map[d + '|' + m]; if (noNights && m[0] === 'N') return false; return v === undefined ? full : v; };
   const marked = (d, m) => map[d + '|' + m] === true;
   const night = (d) => marked(d, 'N1') || marked(d, 'N2');
-  const check = (d) => checkDay(new Set(S.mods.map((m) => m.code).filter((m) => marked(d, m))), (k) => night(addDays(d, k)));
+  const T_ = ['T1', 'T2A', 'T2B', 'T2C'], M_ = ['M1', 'M2', 'M3', 'M4'];
+  const check = (d) => {
+    const c = checkDay(new Set(S.mods.map((m) => m.code).filter((m) => marked(d, m))), (k) => night(addDays(d, k)));
+    // Su propia preferencia: no salir a las 22 h y entrar a las 08 h del día siguiente
+    if (pref.accept_tm === false) {
+      const nx = addDays(d, 1), pv = addDays(d, -1), tHoy = T_.filter((m) => marked(d, m)), mMan = ['M1', 'M2'].filter((m) => marked(nx, m));
+      if (tHoy.length && mMan.length) { tHoy.forEach((m) => (c.red[m] = 1)); c.msgs.push(['r', 'Tarde hasta las 22 h y M1/M2 a las 08 h del día siguiente: dijiste que no lo aceptas, así que solo se te propondrá una de las dos.']); }
+      if (T_.some((m) => marked(pv, m))) ['M1', 'M2'].filter((m) => marked(d, m)).forEach((m) => (c.red[m] = 1));
+    }
+    // "Quiero todos los que marco" con varias mañanas o varias tardes el mismo día
+    if (pref.mode === 'todos' && (M_.filter((m) => marked(d, m)).length > 1 || T_.filter((m) => marked(d, m)).length > 1))
+      c.msgs.push(['r', 'Con «Quiero todos los que marco», marca una sola mañana y una sola tarde. Si son alternativas, elige «Me vale cualquiera» en Mis preferencias.']);
+    return c;
+  };
   S.sel = Math.min(S.sel, days.length - 1);
   const d = days[S.sel], cs = check(d), dd = D(d);
   let th = 0, tn = 0, tr = 0;
