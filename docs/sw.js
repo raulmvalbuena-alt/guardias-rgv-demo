@@ -1,6 +1,6 @@
 // Service worker: solo guarda los archivos de la propia app para que abra rápido y sin conexión.
 // Nunca guarda datos: las llamadas a Supabase (otro dominio) no pasan por aquí.
-const CACHE = 'rgv-app-v3'; // súbelo (v2, v3…) si cambia la lista SHELL
+const CACHE = 'rgv-app-v4'; // súbelo (v2, v3…) si cambia la lista SHELL
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'vendor/supabase-2.120.1.js', 'vendor/xlsx-0.18.5.full.min.js', 'icons/icon-192.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });

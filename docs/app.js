@@ -74,7 +74,8 @@ async function boot() {
   if (S.tab === 'datos') { const c = await mfaCard(), pc = await pushCard(false); if (S.tab === 'datos') $app.append(pc, c); }
 }
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
-sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role) boot(); });
+// Al volver a la app (p. ej. desde la app de autenticación) Supabase avisa de nuevo: no hay que reiniciar una configuración en curso
+sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role && !S.enrolling) boot(); });
 
 // ---------- Avisos ----------
 // Pide al servidor que envíe las notificaciones push de un cambio (si falla, el cambio ya está hecho y registrado)
@@ -160,27 +161,44 @@ async function renderMfaChallenge() {
   setTimeout(() => code.focus(), 50);
 }
 async function renderMfaEnroll(mandatory, onDone) {
-  // Limpia altas a medias y empieza una nueva
+  // Se reutiliza la configuración en curso (aunque el móvil recargue la app al volver de la app de autenticación):
+  // así la clave no cambia entre que la añades y escribes el código.
   const all = ((await sb.auth.mfa.listFactors()).data || {}).all || [];
-  for (const x of all.filter((x) => x.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: x.id });
-  const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'RGV Salud ' + new Date().toISOString().slice(0, 10), issuer: 'RGV Salud' });
-  if (error) return mfaShell('Verificación en dos pasos', h('p', { class: 'sub' }, 'No se pudo iniciar la configuración. Vuelve a intentarlo en unos minutos.'));
+  let saved = null; try { saved = JSON.parse(sessionStorage.getItem('rgv-mfa-enroll') || 'null'); } catch (e) {}
+  let data = saved && all.some((x) => x.id === saved.id && x.status !== 'verified') && Date.now() - saved.t < 15 * 60000 ? saved : null;
+  if (!data) {
+    for (const x of all.filter((x) => x.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: x.id });
+    const r = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'RGV Salud ' + Math.random().toString(36).slice(2, 8), issuer: 'RGV Salud' });
+    if (r.error) return mfaShell('Verificación en dos pasos', h('p', { class: 'sub' }, 'No se pudo iniciar la configuración. Vuelve a intentarlo en unos minutos.'));
+    data = { id: r.data.id, totp: { qr_code: r.data.totp.qr_code, secret: r.data.totp.secret, uri: r.data.totp.uri }, t: Date.now() };
+    try { sessionStorage.setItem('rgv-mfa-enroll', JSON.stringify(data)); } catch (e) {}
+  }
+  S.enrolling = data;
+  const done = () => { S.enrolling = null; try { sessionStorage.removeItem('rgv-mfa-enroll'); } catch (e) {} onDone(); };
+  const mobile = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  const secretTxt = data.totp.secret.replace(/(.{4})/g, '$1 ').trim();
   const msg = h('p', { class: 'note', role: 'alert' });
   const code = h('input', { id: 'totp', type: 'text', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6, placeholder: '123456', class: 'otp' });
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault(); msg.textContent = '';
     const { error: ve } = await sb.auth.mfa.challengeAndVerify({ factorId: data.id, code: code.value.replace(/\D/g, '') });
-    if (ve) { msg.textContent = 'Código incorrecto. Comprueba que has escaneado el código QR y escribe el código actual.'; code.select(); }
-    else { toast('Verificación en dos pasos activada'); onDone(); }
+    if (ve) { msg.textContent = 'Código incorrecto. Comprueba que has añadido la cuenta «RGV Salud» que aparece ahora y escribe el código que muestra en este momento. Si la hora del móvil no es automática, actívala.'; code.select(); }
+    else { toast('Verificación en dos pasos activada'); done(); }
   } }, h('div', { class: 'field' }, h('label', { for: 'totp' }, '3. Escribe el código de 6 cifras que muestra la app'), code), h('button', { class: 'btn wide', type: 'submit' }, 'Activar'), msg);
   mfaShell('Activa la verificación en dos pasos',
     h('p', { class: 'sub' }, mandatory ? 'Es obligatoria para la coordinación de RGV, porque ve los datos de todos los profesionales. Solo se configura una vez.' : 'Además del código del correo, te pediremos el de tu app de autenticación. Así nadie puede entrar aunque acceda a tu correo.'),
     h('p', {}, '1. Instala en el móvil una app de autenticación (Google Authenticator, Microsoft Authenticator…).'),
-    h('p', {}, '2. En la app, añade una cuenta escaneando este código:'),
-    h('img', { src: data.totp.qr_code, alt: 'Código QR para la app de autenticación', width: 200, height: 200, class: 'qr' }),
-    h('p', { class: 'note' }, 'Si no puedes escanearlo, introduce esta clave a mano: ', h('code', { class: 'secret' }, data.totp.secret)),
+    mobile ? [
+      h('p', {}, '2. Añade la cuenta «RGV Salud» a tu app de autenticación:'),
+      h('a', { class: 'btn wide', href: data.totp.uri, style: 'display:flex;align-items:center;justify-content:center;text-decoration:none' }, 'Añadir a mi app de autenticación'),
+      h('p', { class: 'note' }, 'Si el botón no abre la app, cópiala a mano: en la app elige «Introducir clave de configuración», nombre «RGV Salud» y esta clave:'),
+      h('div', { class: 'row' }, h('code', { class: 'secret' }, secretTxt), h('button', { class: 'btn sec small', type: 'button', onclick: async () => { try { await navigator.clipboard.writeText(data.totp.secret); toast('Clave copiada'); } catch (e) { toast('No se pudo copiar: escríbela a mano'); } } }, 'Copiar clave')),
+      h('p', { class: 'note' }, 'Después vuelve aquí: esta pantalla no cambia mientras lo haces.')]
+    : [h('p', {}, '2. En la app del móvil, añade una cuenta escaneando este código:'),
+      h('img', { src: data.totp.qr_code, alt: 'Código QR para la app de autenticación', width: 200, height: 200, class: 'qr' }),
+      h('p', { class: 'note' }, 'Si no puedes escanearlo, elige «Introducir clave de configuración» y escribe: ', h('code', { class: 'secret' }, secretTxt))],
     form,
-    !mandatory ? h('button', { class: 'link dark', type: 'button', onclick: async () => { await sb.auth.mfa.unenroll({ factorId: data.id }); onDone(); } }, 'Cancelar') : null);
+    !mandatory ? h('button', { class: 'link dark', type: 'button', onclick: async () => { await sb.auth.mfa.unenroll({ factorId: data.id }); done(); } }, 'Cancelar') : null);
   setTimeout(() => code.focus(), 50);
 }
 // Tarjeta en "Mis preferencias": la verificación es opcional para los profesionales
