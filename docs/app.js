@@ -5,6 +5,8 @@ const sb = createClient(window.APP_CONFIG.SUPABASE_URL, window.APP_CONFIG.SUPABA
 const $app = document.getElementById('app'), $tabs = document.getElementById('tabs');
 // Pinta la vista ignorando huecos (null/false) que dejan las partes condicionales
 const show = (...k) => $app.replaceChildren(...k.flat(Infinity).filter((x) => x != null && x !== false));
+// Una vista que termina de cargar tarde no debe pisar la pestaña que el usuario ya ha abierto
+const showIf = (tab, ...k) => { if (S.tab && S.tab !== tab) return; show(...k); };
 const S = { role: null, code: null, email: null, tab: null, mods: [], periods: [], sel: 0, runId: null, periodId: null };
 
 // ---------- utilidades ----------
@@ -68,7 +70,7 @@ async function boot() {
   S.tab = S.tab || tabs[0][0];
   $tabs.replaceChildren(...tabs.map(([k, t]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; boot(); } }, t)));
   await ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
-  if (S.tab === 'datos') $app.appendChild(await mfaCard());
+  if (S.tab === 'datos') { const c = await mfaCard(); if (S.tab === 'datos') $app.appendChild(c); }
 }
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role) boot(); });
@@ -193,7 +195,7 @@ async function loadMine(p) {
 
 async function viewDatos() {
   const p = openPeriod();
-  if (!p) return show(h('div', { class: 'card' }, 'No hay ningún periodo abierto para enviar preferencias.'));
+  if (!p) return showIf('datos', h('div', { class: 'card' }, 'No hay ningún periodo abierto para enviar preferencias.'));
   const { pref } = await loadMine(p);
   const sel = (id, label, val, opts, help) => h('div', { class: 'field' }, h('label', { for: id }, label),
     h('select', { id }, opts.map(([v, t]) => h('option', { value: v, selected: String(val) === String(v) }, t))), help ? h('span', { class: 'note' }, help) : null);
@@ -218,7 +220,7 @@ async function viewDatos() {
         sel('cont', 'Máximo de horas seguidas que aceptas', pref.max_continuous, [7, 8, 10, 11, 12, 14, 16, 17].map((n) => [n, n + ' h'])),
         h('div', { class: 'field' }, h('label', { for: 'notes' }, 'Observaciones (opcional)'), h('textarea', { id: 'notes', rows: 3 }, pref.notes || '')))),
     h('button', { class: 'btn', type: 'submit' }, 'Guardar y pasar a mi disponibilidad'));
-  show(h('h1', {}, 'Mis preferencias del mes'), h('p', { class: 'sub' }, `${p.name} · ${fmt(p.start_date)} a ${fmt(p.end_date)} · nos ayuda recibirla antes del ${fmt(p.deadline)}`), form);
+  showIf('datos', h('h1', {}, 'Mis preferencias del mes'), h('p', { class: 'sub' }, `${p.name} · ${fmt(p.start_date)} a ${fmt(p.end_date)} · nos ayuda recibirla antes del ${fmt(p.deadline)}`), form);
 }
 
 const X = (hr) => ((hr - 8 + 24) % 24) / 24 * 100;
@@ -237,7 +239,7 @@ function maxDay(on, pref = {}) {
 
 async function viewCalendario() {
   const p = openPeriod();
-  if (!p) return show(h('div', { class: 'card' }, 'No hay ningún periodo abierto.'));
+  if (!p) return showIf('calendario', h('div', { class: 'card' }, 'No hay ningún periodo abierto.'));
   const { pref, map } = await loadMine(p);
   const days = daysOf(p), full = !!pref.full_availability;
   const noNights = pref.max_nights === 0;
@@ -295,7 +297,7 @@ async function viewCalendario() {
         h('button', { type: 'button', class: 'bar' + k + pend, style: `left:${X(m.start_hour)}%;width:${m.hours / 24 * 100}%`, 'aria-pressed': String(on),
           'aria-label': `${m.code} ${hh(m.start_hour)}–${hh(end)} h: ${on ? 'disponible' : 'no disponible'}`, onclick: () => toggle(m.code) }, `${hh(m.start_hour)}–${hh(end)}`))]; }));
   const best = maxDay((m) => eff(d, m), pref);
-  show(h('div', { class: 'doc' },
+  showIf('calendario', h('div', { class: 'doc' },
     h('div', { class: 'head' }, h('div', {}, h('p', { class: 'sub' }, `RGV Salud · Urgencias · ${S.code}`), h('h1', {}, 'Mi disponibilidad · ' + p.name)),
       p.deadline ? h('p', { class: 'sub right' }, 'Antes del ' + fmt(p.deadline) + ', si puedes') : null),
     h('section', { class: 'sec row between' }, h('div', {}, h('b', {}, 'Disponibilidad completa'), h('div', { class: 'note' }, 'Todo disponible; marcas solo las excepciones')),
@@ -316,13 +318,18 @@ async function viewCalendario() {
 
 async function viewCuadrante() {
   const rows = must(await sb.from('assignments').select('day,module,run_id').eq('doctor', S.code).order('day'));
-  if (!rows.length) return show(h('h1', {}, 'Mis módulos'), h('div', { class: 'card' }, 'Todavía no hay ninguna programación confirmada con módulos tuyos.'));
+  if (!rows.length) {
+    const swp0 = must(await sb.from('swap_requests').select('*').order('created_at', { ascending: false }).limit(50));
+    return showIf('cuadrante', h('h1', {}, 'Mis módulos'), swapBox(swp0), h('div', { class: 'card' }, 'Todavía no hay ninguna programación confirmada con módulos tuyos.'));
+  }
   const runs = must(await sb.from('runs').select('id,period_id').in('id', [...new Set(rows.map((r) => r.run_id))]));
   const accs = must(await sb.from('acceptances').select('*').eq('doctor', S.code));
+  const [chg, swp] = await Promise.all([sb.from('assignment_changes').select('*').order('changed_at', { ascending: false }).limit(50), sb.from('swap_requests').select('*').order('created_at', { ascending: false }).limit(50)].map((q) => q.then(must)));
   const mod = Object.fromEntries(S.mods.map((m) => [m.code, m]));
   const byRun = {};
   rows.forEach((r) => ((byRun[r.run_id] = byRun[r.run_id] || {})[r.day] = [...((byRun[r.run_id] || {})[r.day] || []), r.module]));
-  show(h('h1', {}, 'Mis módulos'), ...runs.map((run) => {
+  const today = new Date().toISOString().slice(0, 10);
+  showIf('cuadrante', h('h1', {}, 'Mis módulos'), swapBox(swp), ...runs.map((run) => {
     const p = S.periods.find((x) => x.id === run.period_id), days = byRun[run.id];
     const list = Object.entries(days).sort(), hrs = rows.filter((r) => r.run_id === run.id).reduce((a, r) => a + mod[r.module].hours, 0);
     const nts = rows.filter((r) => r.run_id === run.id && mod[r.module].block === 'N').length;
@@ -334,8 +341,65 @@ async function viewCuadrante() {
           return h('div', { class: 'mine' }, h('span', {}, h('b', {}, dd.getDate()), ' ', DOW[dd.getDay()].toLowerCase()),
             h('div', {}, h('div', { class: 'lane' }, ms.map((c) => h('i', { class: 'bar on ' + mod[c].block, style: `left:${X(mod[c].start_hour)}%;width:${mod[c].hours / 24 * 100}%` }))),
               h('small', {}, `${ms.join(' + ')} · ${hh(a.start_hour)}:00–${hh(end)}:00`)),
-            h('b', { class: 'r' }, ms.reduce((x, c) => x + mod[c].hours, 0) + ' h')); })));
+            h('div', { class: 'r' }, h('b', {}, ms.reduce((x, c) => x + mod[c].hours, 0) + ' h'),
+              d >= today ? h('button', { class: 'link dark', type: 'button', onclick: () => changeDlg(run, d, ms) }, 'Cambiar') : null)); })),
+      historyBox(chg.filter((c) => c.run_id === run.id), false));
   }));
+}
+
+// Diálogo del profesional: cancelar un módulo o pedir a un compañero que se lo quede
+function changeDlg(run, day, ms) {
+  const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+  const selM = h('select', { id: 'chm' }, ms.map((m) => h('option', { value: m }, m)));
+  const act = h('select', { id: 'cha' }, h('option', { value: 'swap' }, 'Pedir a un compañero que lo haga'), h('option', { value: 'cancel' }, 'Cancelar este módulo'));
+  const mail = h('input', { id: 'chmail', type: 'email', placeholder: 'correo del compañero', autocomplete: 'off' });
+  const why = h('textarea', { id: 'chwhy', rows: 2, maxlength: 300 });
+  const mailField = h('div', { class: 'field' }, h('label', { for: 'chmail' }, 'Correo del compañero (con el que ya lo has hablado)'), mail);
+  const hint = h('p', { class: 'note' });
+  const upd = () => { mailField.hidden = act.value !== 'swap';
+    hint.textContent = act.value === 'swap' ? 'Le llegará la solicitud en su app. El cambio se hace cuando la acepte; hasta entonces el módulo sigue siendo tuyo.' : 'El módulo queda sin cubrir y RGV lo ofrecerá a otro profesional. Queda registrado.'; };
+  act.onchange = upd; upd();
+  const go = async () => {
+    const m = selM.value;
+    const { error } = act.value === 'swap'
+      ? (mail.value.trim() ? await sb.rpc('swap_request', { p_run: run.id, p_day: day, p_module: m, p_to_email: mail.value.trim(), p_reason: why.value }) : { error: { message: 'Escribe el correo del compañero' } })
+      : await sb.rpc('doctor_cancel', { p_run: run.id, p_day: day, p_module: m, p_reason: why.value });
+    if (error) return toast(error.message);
+    dlg.close(); toast(act.value === 'swap' ? 'Solicitud enviada a tu compañero' : 'Módulo cancelado'); viewCuadrante();
+  };
+  dlg.replaceChildren(h('h2', {}, 'Cambiar un módulo · ' + fmt(day)),
+    ms.length > 1 ? h('div', { class: 'field' }, h('label', { for: 'chm' }, 'Módulo'), selM) : h('p', {}, h('b', {}, ms[0])),
+    h('div', { class: 'field' }, h('label', { for: 'cha' }, 'Qué quieres hacer'), act), mailField,
+    h('div', { class: 'field' }, h('label', { for: 'chwhy' }, 'Motivo (opcional)'), why), hint,
+    h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: go }, 'Confirmar'), h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Volver')));
+  dlg.showModal();
+}
+
+// Solicitudes de cambio: recibidas (aceptar o rechazar) y enviadas (anular)
+function swapBox(swp) {
+  const pend = swp.filter((r) => r.status === 'pendiente'), recent = swp.filter((r) => r.status !== 'pendiente').slice(0, 5);
+  if (!swp.length) return null;
+  const act = async (fn, args, ok) => { const { error } = await sb.rpc(fn, args); if (error) return toast(error.message); toast(ok); viewCuadrante(); };
+  const ST = { aceptado: 'ok', rechazado: 'err', anulado: '' };
+  return h('div', { class: 'card' }, h('h2', {}, 'Solicitudes de cambio'),
+    pend.length ? pend.map((r) => { const mine = r.from_doctor === S.code;
+      return h('div', { class: 'row between swap' }, h('div', {}, h('b', {}, `${fmt(r.day)} · ${r.module}`),
+          h('div', { class: 'note' }, mine ? `Pedido a ${r.to_email}: pendiente de que lo acepte` : `${r.from_email} te pide que hagas este módulo`, r.reason ? ' · «' + r.reason + '»' : '')),
+        mine ? h('button', { class: 'btn sec small', type: 'button', onclick: () => act('swap_cancel', { p_id: r.id }, 'Solicitud anulada') }, 'Anular')
+          : h('div', { class: 'row' }, h('button', { class: 'btn small', type: 'button', onclick: () => act('swap_respond', { p_id: r.id, p_accept: true }, 'Aceptado: el módulo ya es tuyo') }, 'Aceptar'),
+              h('button', { class: 'btn sec small', type: 'button', onclick: () => act('swap_respond', { p_id: r.id, p_accept: false }, 'Solicitud rechazada') }, 'Rechazar'))); })
+      : h('p', { class: 'note' }, 'No tienes solicitudes pendientes.'),
+    recent.length ? h('div', { class: 'note', style: 'margin-top:8px' }, 'Últimas: ', recent.map((r, i) => [i ? ' · ' : '', `${fmt(r.day)} ${r.module} `, h('span', { class: 'badge ' + (ST[r.status] || '') }, r.status)])) : null);
+}
+
+// Historial de cambios de una programación confirmada (profesional: los suyos; RGV: todos)
+function historyBox(chg, rgv) {
+  const K = { ajuste_rgv: 'Ajuste de RGV', cambio: 'Cambio entre profesionales', cancelacion: 'Cancelación' };
+  return h('div', { class: 'card' }, h('h2', {}, rgv ? `Historial de cambios (${chg.length})` : 'Cambios en tus módulos'),
+    chg.length ? h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Día', 'Módulo', 'Antes', 'Después', 'Tipo', 'Motivo', 'Quién y cuándo'].map((t) => h('th', {}, t)))),
+      h('tbody', {}, chg.map((c) => h('tr', {}, h('td', {}, fmt(c.day)), h('td', {}, c.module), h('td', {}, c.old_doctor || 'Vacante'), h('td', {}, c.new_doctor || h('span', { class: 'badge err' }, 'Vacante')),
+        h('td', {}, K[c.kind] || c.kind), h('td', { class: 'note' }, c.reason || '—'), h('td', { class: 'note' }, (rgv ? c.changed_by + ' · ' : '') + new Date(c.changed_at).toLocaleString('es-ES')))))))
+      : h('p', { class: 'note' }, 'Sin cambios desde que se confirmó.'));
 }
 
 
@@ -380,7 +444,7 @@ async function viewPanel() {
   const gen = async () => { must(await sb.from('runs').insert([{ period_id: p.id, scenario: 'cobertura' }, { period_id: p.id, scenario: 'sin_exceso' }])); toast('Pedido al motor. Tarda unos minutos (se revisa cada 10 min).'); viewPanel(); };
   const setStatus = async (st) => { must(await sb.from('periods').update({ status: st }).eq('id', p.id)); S.periods = must(await sb.from('periods').select('*').order('start_date')); viewPanel(); };
   const mail = pend.filter((d) => d.email).map((d) => d.email).join(',');
-  show(
+  showIf('panel', 
     h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', {}, p.name), h('p', { class: 'sub' }, `${fmt(p.start_date)} a ${fmt(p.end_date)} · fecha de referencia ${p.deadline ? fmt(p.deadline) : '—'}`)), pick),
     h('div', { class: 'kpis' },
       h('div', { class: 'kpi' }, h('b', {}, `${sent.length} de ${docs.length}`), h('span', {}, 'preferencias entregadas')),
@@ -411,9 +475,11 @@ async function viewPanel() {
 async function viewRevision() {
   const pick = periodPicker(viewRevision), p = S.periods.find((x) => x.id === S.periodId);
   const runs = must(await sb.from('runs').select('*').eq('period_id', p.id).in('status', ['ok', 'publicado']).order('id'));
-  if (!runs.length) return show(h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Revisión'), pick), h('div', { class: 'card' }, 'No hay propuestas para este periodo. Genera una desde el Panel.'));
+  if (!runs.length) return showIf('revision', h('div', { class: 'row', style: 'justify-content:space-between' }, h('h1', {}, 'Revisión'), pick), h('div', { class: 'card' }, 'No hay propuestas para este periodo. Genera una desde el Panel.'));
   const run = runs.find((r) => r.id === S.runId) || runs.find((r) => r.status === 'publicado') || runs[0]; S.runId = run.id;
   const accs = must(await sb.from('acceptances').select('*').eq('run_id', run.id));
+  const [rchg, rswp] = run.status === 'publicado' ? await Promise.all([sb.from('assignment_changes').select('*').eq('run_id', run.id).order('changed_at', { ascending: false }),
+    sb.from('swap_requests').select('*').eq('run_id', run.id).eq('status', 'pendiente').order('created_at')].map((q) => q.then(must))) : [[], []];
   const [asg, appr, conf, docs, prefs] = await Promise.all([sb.from('assignments').select('*').eq('run_id', run.id), sb.from('approvals').select('*').eq('run_id', run.id).order('id'),
     sb.from('conflicts').select('*').eq('run_id', run.id), sb.from('doctors').select('*').order('code'), sb.from('prefs').select('*').eq('period_id', p.id)].map((q) => q.then(must)));
   const days = daysOf(p), g = {}; asg.forEach((a) => (g[a.day + '|' + a.module] = a));
@@ -431,8 +497,18 @@ async function viewRevision() {
       const probs = []; if (mine.length) probs.push('Ese día ya tiene ' + mine.join(' + ') + '.'); if (prevN && mod[m].block !== 'N') probs.push('Sale de noche ese día.');
       warn.textContent = probs.length ? 'Atención: ' + probs.join(' ') : 'Sin conflictos aparentes.'; };
     selD.onchange = test; test();
+    const locked = run.status === 'publicado', why = h('textarea', { id: 'reaswhy', rows: 2, maxlength: 300 });
+    const saveCell = async () => {
+      if (locked) {
+        const { error } = await sb.rpc('rgv_change', { p_run: run.id, p_day: day, p_module: m, p_doctor: selD.value || null, p_reason: why.value });
+        if (error) return toast(error.message);
+        dlg.close(); toast('Cambio registrado. Los afectados tendrán que volver a aceptar.'); return viewRevision();
+      }
+      must(await sb.from('assignments').update({ doctor: selD.value || null }).match({ run_id: run.id, day, module: m })); dlg.close(); viewRevision();
+    };
     dlg.replaceChildren(h('h2', {}, `${fmt(day)} · ${m}`), h('div', { class: 'field' }, h('label', { for: 'reas' }, 'Proponer a'), selD), warn,
-      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: async () => { must(await sb.from('assignments').update({ doctor: selD.value || null }).match({ run_id: run.id, day, module: m })); dlg.close(); toast('Cambio guardado'); viewRevision(); } }, 'Guardar'),
+      locked ? h('div', { class: 'field' }, h('label', { for: 'reaswhy' }, 'Motivo del cambio (obligatorio: la programación ya está confirmada)'), why) : null,
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: saveCell }, locked ? 'Registrar cambio' : 'Guardar'),
         h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Cancelar')));
     dlg.showModal();
   };
@@ -442,8 +518,8 @@ async function viewRevision() {
         return h('td', { class: c }, h('button', { type: 'button', 'aria-label': `${fmt(d)} ${m.code}: ${a && a.doctor ? a.doctor : 'vacante'}. Cambiar`, onclick: () => editCell(d, m.code) }, a && a.doctor ? a.doctor : 'Vacante')); })))));
   const decide = async (id, v) => { must(await sb.from('approvals').update({ decision: v }).eq('id', id)); viewRevision(); };
   const publish = async () => {
-    must(await sb.from('runs').update({ status: 'ok' }).eq('period_id', p.id).eq('status', 'publicado'));
-    must(await sb.from('runs').update({ status: 'publicado' }).eq('id', run.id));
+    const { error } = await sb.from('runs').update({ status: 'publicado' }).eq('id', run.id);
+    if (error) return toast(error.message);
     must(await sb.from('periods').update({ status: 'publicado' }).eq('id', p.id));
     S.periods = must(await sb.from('periods').select('*').order('start_date')); toast('Programación confirmada: cada profesional ya ve sus módulos'); viewRevision();
   };
@@ -455,19 +531,27 @@ async function viewRevision() {
     XLSX.writeFile(wb, `Cuadrante ${p.name} - ${run.scenario}.xlsx`);
   };
   const over = Object.entries(hours).filter(([c, hh]) => pf[c] && pf[c].hours_max != null && hh > pf[c].hours_max).sort((a, b) => (b[1] - pf[b[0]].hours_max) - (a[1] - pf[a[0]].hours_max));
-  show(
+  showIf('revision', 
     h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', {}, 'Revisión · ' + p.name),
       h('p', { class: 'sub' }, `${run.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} · ${asg.filter((a) => a.doctor).length} de ${asg.length} módulos · estado: ${run.status}`)), pick),
     h('div', { class: 'row', style: 'margin-bottom:16px' },
       h('select', { 'aria-label': 'Propuesta', onchange: (e) => { S.runId = +e.target.value; viewRevision(); } }, runs.map((r) => h('option', { value: r.id, selected: r.id === run.id }, `${r.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} (#${r.id}, ${r.status})`))),
       h('button', { class: 'btn sec', type: 'button', onclick: exportXlsx }, 'Exportar a Excel'),
-      h('button', { class: 'btn', type: 'button', disabled: pend > 0 || run.status === 'publicado', onclick: publish }, run.status === 'publicado' ? 'Confirmada' : pend ? `Confirmar programación (${pend} por revisar)` : 'Aprobar y publicar')),
+      h('button', { class: 'btn', type: 'button', disabled: pend > 0 || run.status === 'publicado' || runs.some((r) => r.status === 'publicado'), onclick: publish }, run.status === 'publicado' ? 'Confirmada' : runs.some((r) => r.status === 'publicado') ? 'Ya hay otra confirmada' : pend ? `Confirmar programación (${pend} por revisar)` : 'Aprobar y publicar')),
     h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('h2', {}, 'Por revisar (seguridad del servicio)'), appr.length ? appr.map((a) => h('div', { class: 'toggle' }, h('div', {}, h('b', {}, `${a.doctor} · ${a.kind}`), h('div', { class: 'note' }, a.detail)),
         a.decision === 'pendiente' ? h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => decide(a.id, 'aprobado') }, 'Validar'), h('button', { class: 'btn sec', type: 'button', onclick: () => decide(a.id, 'cambiar') }, 'Cambiar'))
           : h('span', { class: 'badge ' + (a.decision === 'aprobado' ? 'ok' : 'warn') }, a.decision === 'aprobado' ? 'Validado' : 'Proponer a otro en la tabla'))) : h('p', { class: 'note' }, 'Nada pendiente.')),
       h('div', { class: 'card' }, h('h2', {}, 'Peticiones incompatibles'), conf.length ? conf.map((c) => h('p', { class: 'note' }, c.detail)) : h('p', { class: 'note' }, 'Ninguna.')),
       h('div', { class: 'card' }, h('h2', {}, 'Por encima de su máximo (' + MES[D(p.start_date).getMonth()] + ')'), over.length ? h('table', {}, h('tbody', {}, over.map(([c, hh]) => h('tr', {}, h('td', {}, h('b', {}, c)), h('td', {}, `${hh} h de ${pf[c].hours_max} h`), h('td', {}, '+' + (hh - pf[c].hours_max) + ' h'))))) : h('p', { class: 'note' }, 'Nadie supera su máximo.'))),
+    run.status === 'publicado' ? (() => {
+      const cancel = rchg.filter((c) => c.kind === 'cancelacion' && !(g[c.day + '|' + c.module] || {}).doctor);
+      return [cancel.length ? h('div', { class: 'card' }, h('span', { class: 'badge err' }, `${cancel.length} módulo${cancel.length > 1 ? 's' : ''} sin cubrir por cancelación`),
+          ' ', h('span', { class: 'note' }, cancel.map((c) => `${fmt(c.day)} ${c.module} (antes ${c.old_doctor})`).join(' · '), '. Pulsa la casilla en rojo para proponerlo a otro profesional.')) : null,
+        rswp.length ? h('div', { class: 'card' }, h('h2', {}, 'Cambios entre profesionales pendientes de aceptar'),
+          rswp.map((r) => h('p', { class: 'note' }, `${fmt(r.day)} ${r.module}: ${r.from_doctor} lo pide a ${r.to_doctor}`, r.reason ? ' · «' + r.reason + '»' : ''))) : null,
+        historyBox(rchg, true)];
+    })() : null,
     run.status === 'publicado' ? (() => { const who = [...new Set(asg.filter((a) => a.doctor).map((a) => a.doctor))].sort(), am = Object.fromEntries(accs.map((a) => [a.doctor, a]));
       const nOk = who.filter((c) => am[c] && am[c].status === 'aceptado').length, nInc = who.filter((c) => am[c] && am[c].status === 'incidencia').length;
       return h('div', { class: 'card' }, h('h2', {}, `Aceptación de los profesionales · ${nOk} de ${who.length} aceptados${nInc ? ' · ' + nInc + ' con incidencia' : ''}`),
@@ -527,7 +611,7 @@ async function viewMedicos() {
     must(await sb.from('doctors').insert({ code, display_name: code, is_senior: false, active: true })); toast('Añadido ' + code + ': escribe su correo y dale acceso'); viewMedicos();
   };
   const when = (t) => t ? 'Último acceso: ' + new Date(t).toLocaleDateString('es-ES') : 'Aún no ha entrado';
-  show(
+  showIf('medicos', 
     h('div', { class: 'row between' }, h('div', {}, h('h1', {}, 'Profesionales colaboradores'),
       h('p', { class: 'sub' }, 'Solo pueden entrar en la app los profesionales a los que des acceso. En la demo, usa correos de prueba.')),
       h('div', { class: 'row' }, h('button', { class: 'btn sec', type: 'button', onclick: addDoc }, 'Añadir profesional'),

@@ -30,6 +30,11 @@
 - **Profesionales: opcional** desde "Mis preferencias". Si la activan, `my_code()` exige `aal2`, así que entrar solo con el correo ya no basta.
 - Si alguien pierde el móvil, otro administrador lo restablece en "Profesionales". Conviene tener al menos dos administradores.
 
+## Programación confirmada y cambios (17/12/2026)
+- Una programación confirmada no se edita directamente (políticas de `assignments`) ni se puede retirar o sustituir por otra del mismo mes (disparador en `runs`).
+- Todo cambio posterior pasa por funciones que lo registran en `assignment_changes` (antes, después, quién, cuándo, tipo y motivo): ajuste de RGV (motivo obligatorio; los afectados vuelven a aceptar), cambio entre profesionales (el compañero lo acepta en su app) y cancelación libre (queda vacante para RGV).
+- Las funciones comprueban permisos, que el módulo sea de quien lo pide, que el día no haya pasado y los conflictos de horario (mismas reglas que el motor).
+
 ## Pendiente de configurar en el panel de Supabase (manual)
 - [ ] Authentication → Sign In / Providers: **desactivar "Allow new users to sign up"** (después de que el correo de RGV haya entrado al menos una vez).
 - [ ] Authentication → URL Configuration: *Site URL* y *Redirect URLs* solo con la dirección de GitHub Pages, sin comodines.
