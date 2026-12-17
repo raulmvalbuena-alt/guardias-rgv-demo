@@ -20,14 +20,19 @@
 - La web no inserta HTML: todo el texto se escribe como texto, así que no hay XSS por comentarios o nombres.
 - Supabase en la UE (París).
 
+## Acceso por invitación (17/12/2026)
+- La app pide el código con `shouldCreateUser: false` y muestra el mismo mensaje exista o no la cuenta (no revela qué correos están dados de alta).
+- Solo RGV da o quita acceso, desde "Profesionales", mediante la función `accesos` (Supabase Edge Function). La función comprueba la sesión, que el correo esté verificado y que esté en `rgv_admins`; usa la clave de servidor solo dentro de Supabase. Quitar acceso bloquea la cuenta sin borrar datos.
+- **Imprescindible:** desactivar "Allow new users to sign up" en Supabase. Sin eso, alguien podría crear cuenta llamando directamente a la API.
+
 ## Pendiente de configurar en el panel de Supabase (manual)
+- [ ] Authentication → Sign In / Providers: **desactivar "Allow new users to sign up"** (después de que el correo de RGV haya entrado al menos una vez).
 - [ ] Authentication → URL Configuration: *Site URL* y *Redirect URLs* solo con la dirección de GitHub Pages, sin comodines.
 - [ ] Authentication → Providers → Email: *Confirm email* y *Secure email change* activados.
 - [ ] Authentication → Rate limits: límites de correos y de verificaciones razonables.
 - [ ] SMTP propio. Para producción, con el dominio de RGV y SPF/DKIM.
 
 ## Riesgos aceptados en la demo (revisar antes de producción)
-- **Cualquiera puede pedir un enlace y crear un usuario.** No ve nada, porque no está en `doctors` ni en `rgv_admins`, pero ocupa cupo de correos. En producción se podría desactivar el registro abierto y dar de alta a los profesionales desde RGV.
 - **El acceso depende del buzón de correo.** El buzón de RGV debe tener verificación en dos pasos.
 - **SheetJS 0.18.5 tiene vulnerabilidades conocidas al *leer* ficheros.** La app solo los *escribe*. Si algún día importa Excel, actualizar a la versión de cdn.sheetjs.com.
 - **Plan gratuito de Supabase.** Sin copias de seguridad diarias y con pausa por inactividad. Para producción: plan de pago o proyecto de RGV, contrato de encargado de tratamiento (RGPD) y registro de actividades.
