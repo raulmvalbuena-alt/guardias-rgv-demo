@@ -35,6 +35,12 @@
 - Todo cambio posterior pasa por funciones que lo registran en `assignment_changes` (antes, después, quién, cuándo, tipo y motivo): ajuste de RGV (motivo obligatorio; los afectados vuelven a aceptar), cambio entre profesionales (el compañero lo acepta en su app) y cancelación libre (queda vacante para RGV).
 - Las funciones comprueban permisos, que el módulo sea de quien lo pide, que el día no haya pasado y los conflictos de horario (mismas reglas que el motor).
 
+## Avisos (17/12/2026)
+- Notificaciones push (Web Push) desde la función `avisos`. Las claves VAPID las genera la propia función y quedan en `push_config`, una tabla que solo lee el servidor.
+- Cada dispositivo se suscribe con su sesión (`push_subscriptions`, cada usuario solo ve las suyas). Las suscripciones caducadas se borran solas.
+- El texto de los avisos lleva solo códigos, fechas y módulos, nunca nombres, porque se ve en la pantalla bloqueada.
+- Un aviso solo se envía para un cambio real, reciente y aún no avisado, así que no se puede usar para mandar mensajes inventados.
+
 ## Pendiente de configurar en el panel de Supabase (manual)
 - [ ] Authentication → Sign In / Providers: **desactivar "Allow new users to sign up"** (después de que el correo de RGV haya entrado al menos una vez).
 - [ ] Authentication → URL Configuration: *Site URL* y *Redirect URLs* solo con la dirección de GitHub Pages, sin comodines.

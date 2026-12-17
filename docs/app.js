@@ -66,14 +66,78 @@ async function boot() {
   if (!S.role) { show(h('div', { class: 'card login' }, h('h1', {}, 'Sin acceso'), h('p', { class: 'sub' }, 'Tu correo no está dado de alta en la demo. Pide a RGV que lo añada.'))); return; }
   S.mods = must(await sb.from('modules').select('*').order('sort'));
   S.periods = must(await sb.from('periods').select('*').order('start_date'));
-  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes'], ['revision', 'Revisión de la programación'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mis módulos']];
+  S.news = S.role === 'rgv' ? await countNews() : 0;
+  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes' + (S.news ? ` (${S.news})` : '')], ['revision', 'Revisión de la programación'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mis módulos']];
   S.tab = S.tab || tabs[0][0];
   $tabs.replaceChildren(...tabs.map(([k, t]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; boot(); } }, t)));
   await ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
-  if (S.tab === 'datos') { const c = await mfaCard(); if (S.tab === 'datos') $app.appendChild(c); }
+  if (S.tab === 'datos') { const c = await mfaCard(), pc = await pushCard(false); if (S.tab === 'datos') $app.append(pc, c); }
 }
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role) boot(); });
+
+// ---------- Avisos ----------
+// Pide al servidor que envíe las notificaciones push de un cambio (si falla, el cambio ya está hecho y registrado)
+function notify(ref) { if (ref && (ref.change_id || ref.swap_id)) sb.functions.invoke('avisos', { body: { action: 'notify', ...ref } }).catch(() => {}); }
+
+// Coordinación: cambios que esa persona aún no ha visto
+async function countNews() {
+  const seen = (must(await sb.from('rgv_seen').select('seen_at')) [0] || {}).seen_at || '1970-01-01';
+  const [{ count: c1 }, { count: c2 }] = await Promise.all([
+    sb.from('assignment_changes').select('id', { count: 'exact', head: true }).gt('changed_at', seen),
+    sb.from('swap_requests').select('id', { count: 'exact', head: true }).gt('created_at', seen)]);
+  return (c1 || 0) + (c2 || 0);
+}
+async function newsCard() {
+  const seen = (must(await sb.from('rgv_seen').select('seen_at'))[0] || {}).seen_at || '1970-01-01';
+  const [chg, swp] = await Promise.all([sb.from('assignment_changes').select('*').order('changed_at', { ascending: false }).limit(40),
+    sb.from('swap_requests').select('*').eq('status', 'pendiente').order('created_at')].map((q) => q.then(must)));
+  const today = new Date().toISOString().slice(0, 10), lim = addDays(today, 2);
+  // Cancelaciones de los próximos 2 días que siguen sin cubrir: urgentes aunque ya se hayan visto
+  const urg = [];
+  for (const c of chg.filter((c) => c.kind === 'cancelacion' && c.day >= today && c.day <= lim)) {
+    const a = must(await sb.from('assignments').select('doctor').match({ run_id: c.run_id, day: c.day, module: c.module }))[0];
+    if (a && !a.doctor) urg.push(c);
+  }
+  const fresh = chg.filter((c) => c.changed_at > seen && !urg.includes(c));
+  const K = { ajuste_rgv: 'Ajuste de RGV', cambio: 'Cambio entre profesionales', cancelacion: 'Cancelación' };
+  const line = (c) => h('li', {}, h('b', {}, `${fmt(c.day)} · ${c.module}`), ` — ${K[c.kind]}: ${c.old_doctor || 'vacante'} → ${c.new_doctor || 'sin cubrir'}`, c.reason ? h('span', { class: 'note' }, ` · «${c.reason}»`) : null);
+  const markSeen = async () => { must(await sb.from('rgv_seen').upsert({ seen_at: new Date().toISOString() })); boot(); };
+  return h('div', { class: 'card news' }, h('div', { class: 'row between' }, h('h2', {}, 'Novedades'), await pushCard(true)),
+    urg.length ? h('div', { class: 'urgent' }, h('b', {}, `Urgente: ${urg.length} módulo${urg.length > 1 ? 's' : ''} cancelado${urg.length > 1 ? 's' : ''} en los próximos 2 días y sin cubrir`), h('ul', {}, urg.map(line))) : null,
+    swp.length ? h('p', {}, h('span', { class: 'badge warn' }, `${swp.length} cambio${swp.length > 1 ? 's' : ''} entre profesionales pendiente${swp.length > 1 ? 's' : ''} de aceptar`)) : null,
+    fresh.length ? [h('ul', {}, fresh.map(line)), h('button', { class: 'btn sec small', type: 'button', onclick: markSeen }, 'Marcar como visto')]
+      : !urg.length && !swp.length ? h('p', { class: 'note' }, 'No hay cambios nuevos desde la última vez.') : null,
+    h('p', { class: 'note' }, 'Para resolver un módulo sin cubrir, abre "Revisión de la programación" del mes y pulsa la casilla en rojo.'));
+}
+
+// Notificaciones push en este dispositivo
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64ToBytes = (b) => { const p = '='.repeat((4 - (b.length % 4)) % 4), r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+async function pushCard(compact) {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  if (!pushSupported()) return h('span', { class: 'note' }, ios && !standalone() ? 'Para recibir avisos en el iPhone, instala la app en la pantalla de inicio.' : 'Este navegador no admite avisos.');
+  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  const on = sub && Notification.permission === 'granted';
+  const enable = async () => {
+    try {
+      if ((await Notification.requestPermission()) !== 'granted') return toast('Has bloqueado los avisos. Actívalos en los ajustes del navegador.');
+      const { data, error } = await sb.functions.invoke('avisos', { body: { action: 'vapid' } }); if (error) throw error;
+      const s = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(data.publicKey) });
+      const j = s.toJSON();
+      const { error: e2 } = await sb.from('push_subscriptions').insert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, user_agent: navigator.userAgent.slice(0, 200) });
+      if (e2 && !/duplicate/i.test(e2.message)) throw e2;
+      toast('Avisos activados en este dispositivo'); boot();
+    } catch (e) { toast('No se pudieron activar los avisos'); }
+  };
+  const disable = async () => { const j = sub.toJSON(); await sb.from('push_subscriptions').delete().eq('endpoint', j.endpoint); await sub.unsubscribe(); toast('Avisos desactivados en este dispositivo'); boot(); };
+  const btn = on ? h('button', { class: 'link dark', type: 'button', onclick: disable }, 'Desactivar avisos en este dispositivo')
+    : h('button', { class: 'btn small', type: 'button', onclick: enable }, 'Activar avisos en este dispositivo');
+  if (compact) return btn;
+  return h('div', { class: 'card' }, h('h2', {}, 'Avisos en el móvil'),
+    h('p', { class: 'note' }, on ? 'Recibirás un aviso cuando alguien te pida un cambio, cuando acepten o rechacen el tuyo y cuando RGV cambie tu programación.'
+      : 'Activa los avisos para enterarte al momento de solicitudes de cambio y de cambios en tu programación.'), btn);
+}
 
 // ---------- Verificación en dos pasos (app de autenticación) ----------
 function mfaShell(title, ...body) {
@@ -361,10 +425,11 @@ function changeDlg(run, day, ms) {
   act.onchange = upd; upd();
   const go = async () => {
     const m = selM.value;
-    const { error } = act.value === 'swap'
+    const { data: nid, error } = act.value === 'swap'
       ? (mail.value.trim() ? await sb.rpc('swap_request', { p_run: run.id, p_day: day, p_module: m, p_to_email: mail.value.trim(), p_reason: why.value }) : { error: { message: 'Escribe el correo del compañero' } })
       : await sb.rpc('doctor_cancel', { p_run: run.id, p_day: day, p_module: m, p_reason: why.value });
     if (error) return toast(error.message);
+    notify(act.value === 'swap' ? { swap_id: nid } : { change_id: nid });
     dlg.close(); toast(act.value === 'swap' ? 'Solicitud enviada a tu compañero' : 'Módulo cancelado'); viewCuadrante();
   };
   dlg.replaceChildren(h('h2', {}, 'Cambiar un módulo · ' + fmt(day)),
@@ -379,7 +444,7 @@ function changeDlg(run, day, ms) {
 function swapBox(swp) {
   const pend = swp.filter((r) => r.status === 'pendiente'), recent = swp.filter((r) => r.status !== 'pendiente').slice(0, 5);
   if (!swp.length) return null;
-  const act = async (fn, args, ok) => { const { error } = await sb.rpc(fn, args); if (error) return toast(error.message); toast(ok); viewCuadrante(); };
+  const act = async (fn, args, ok) => { const { data: nid, error } = await sb.rpc(fn, args); if (error) return toast(error.message); if (fn === 'swap_respond') notify({ swap_id: nid }); toast(ok); viewCuadrante(); };
   const ST = { aceptado: 'ok', rechazado: 'err', anulado: '' };
   return h('div', { class: 'card' }, h('h2', {}, 'Solicitudes de cambio'),
     pend.length ? pend.map((r) => { const mine = r.from_doctor === S.code;
@@ -436,6 +501,7 @@ function periodPicker(onchange) {
 }
 
 async function viewPanel() {
+  const news = await newsCard();
   const pick = periodPicker(viewPanel), p = S.periods.find((x) => x.id === S.periodId);
   const [docs, prefs, runs] = await Promise.all([sb.from('doctors').select('*').eq('active', true).order('code'), sb.from('prefs').select('*').eq('period_id', p.id), sb.from('runs').select('*').eq('period_id', p.id).order('id', { ascending: false })].map((q) => q.then(must)));
   const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x])), days = daysOf(p), need = days.length * S.mods.reduce((a, m) => a + m.hours, 0);
@@ -444,7 +510,7 @@ async function viewPanel() {
   const gen = async () => { must(await sb.from('runs').insert([{ period_id: p.id, scenario: 'cobertura' }, { period_id: p.id, scenario: 'sin_exceso' }])); toast('Pedido al motor. Tarda unos minutos (se revisa cada 10 min).'); viewPanel(); };
   const setStatus = async (st) => { must(await sb.from('periods').update({ status: st }).eq('id', p.id)); S.periods = must(await sb.from('periods').select('*').order('start_date')); viewPanel(); };
   const mail = pend.filter((d) => d.email).map((d) => d.email).join(',');
-  showIf('panel', 
+  showIf('panel', news,
     h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', {}, p.name), h('p', { class: 'sub' }, `${fmt(p.start_date)} a ${fmt(p.end_date)} · fecha de referencia ${p.deadline ? fmt(p.deadline) : '—'}`)), pick),
     h('div', { class: 'kpis' },
       h('div', { class: 'kpi' }, h('b', {}, `${sent.length} de ${docs.length}`), h('span', {}, 'preferencias entregadas')),
@@ -500,8 +566,9 @@ async function viewRevision() {
     const locked = run.status === 'publicado', why = h('textarea', { id: 'reaswhy', rows: 2, maxlength: 300 });
     const saveCell = async () => {
       if (locked) {
-        const { error } = await sb.rpc('rgv_change', { p_run: run.id, p_day: day, p_module: m, p_doctor: selD.value || null, p_reason: why.value });
+        const { data: nid, error } = await sb.rpc('rgv_change', { p_run: run.id, p_day: day, p_module: m, p_doctor: selD.value || null, p_reason: why.value });
         if (error) return toast(error.message);
+        if (nid) notify({ change_id: nid });
         dlg.close(); toast('Cambio registrado. Los afectados tendrán que volver a aceptar.'); return viewRevision();
       }
       must(await sb.from('assignments').update({ doctor: selD.value || null }).match({ run_id: run.id, day, module: m })); dlg.close(); viewRevision();
