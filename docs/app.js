@@ -700,7 +700,7 @@ async function viewMedicos() {
             ? h('div', { class: 'row' }, h('a', { href: inviteMail(d.email), 'aria-label': 'Reenviar invitación a ' + d.code }, 'Reenviar invitación'), h('button', { class: 'link dark', type: 'button', onclick: () => revoke(d) }, 'Quitar acceso'))
             : h('button', { class: 'btn small', type: 'button', disabled: d.active === false, onclick: () => grant(d) }, 'Dar acceso e invitar'))); })))),
     adminsCard(fx),
-    h('p', { class: 'note' }, '"Dar acceso" crea su cuenta y abre la invitación como borrador en tu programa de correo, para enviarla desde la cuenta de RGV. Quien no tenga acceso no recibe código aunque escriba su correo en la app.'));
+    h('p', { class: 'note' }, '"Dar acceso" crea su cuenta y abre la invitación como borrador en tu programa de correo: revisa que se ha enviado, porque la app no la manda sola. Quien no tenga acceso no recibe código aunque escriba su correo en la app.'));
 }
 
 // Coordinación RGV: quién es administrador, dar y quitar el permiso
@@ -713,7 +713,7 @@ function adminsCard(fx) {
     const add = async () => {
       const v = em.value.trim().toLowerCase(); if (!v) return em.focus();
       confirmDlg(`¿Dar permiso de administrador a ${v}?`, 'Podrá ver la disponibilidad de todos los profesionales, confirmar la programación y dar o quitar accesos.', 'Dar permiso', async () => {
-        try { await fx({ action: 'admin_add', email: v }); toast('Permiso de administrador dado a ' + v); location.href = adminMail(v); viewMedicos(); } catch (e) { toast(e.message); } });
+        try { await fx({ action: 'admin_add', email: v }); toast('Permiso dado a ' + v + '. Envía el borrador de invitación que se abre en tu correo.'); location.href = adminMail(v); viewMedicos(); } catch (e) { toast(e.message); } });
     };
     const rm = (a) => confirmDlg(`¿Quitar el permiso de administrador a ${a.email}?`, 'Dejará de ver los datos de coordinación. Si no es también profesional, ya no podrá entrar en la app.', 'Quitar permiso', async () => {
       try { await fx({ action: 'admin_remove', email: a.email }); toast('Permiso quitado a ' + a.email); viewMedicos(); } catch (e) { toast(e.message); } });
@@ -723,7 +723,7 @@ function adminsCard(fx) {
         h('td', { class: 'note' }, a.last_sign_in ? 'Último acceso: ' + new Date(a.last_sign_in).toLocaleDateString('es-ES') : 'Aún no ha entrado'),
         h('td', {}, h('span', { class: 'badge ' + (a.mfa ? 'ok' : 'warn') }, a.mfa ? '2 pasos activada' : '2 pasos pendiente'),
           a.mfa && !a.me ? [' · ', h('button', { class: 'link dark', type: 'button', onclick: () => resetMfa(a.email) }, 'restablecer')] : null),
-        h('td', {}, a.me ? null : h('button', { class: 'link dark', type: 'button', onclick: () => rm(a) }, 'Quitar permiso')))))),
+        h('td', {}, a.me ? null : h('div', { class: 'row' }, h('a', { href: adminMail(a.email) }, 'Reenviar invitación'), h('button', { class: 'link dark', type: 'button', onclick: () => rm(a) }, 'Quitar permiso'))))))),
       h('div', { class: 'row', style: 'margin-top:12px' }, h('label', { for: 'newadm', class: 'note' }, 'Añadir administrador'), em,
         h('button', { class: 'btn small', type: 'button', onclick: add }, 'Dar permiso e invitar')));
   })();
