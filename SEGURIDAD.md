@@ -22,7 +22,7 @@
 
 ## Acceso por invitación (17/12/2026)
 - La app pide el código con `shouldCreateUser: false` y muestra el mismo mensaje exista o no la cuenta (no revela qué correos están dados de alta).
-- Solo RGV da o quita acceso, desde "Profesionales", mediante la función `accesos` (Supabase Edge Function). La función comprueba la sesión, que el correo esté verificado y que esté en `rgv_admins`; usa la clave de servidor solo dentro de Supabase. Quitar acceso bloquea la cuenta sin borrar datos.
+- Solo RGV da o quita acceso a profesionales y el permiso de administrador (sección "Coordinación RGV"), desde "Profesionales", mediante la función `accesos` (Supabase Edge Function). La función comprueba la sesión, que el correo esté verificado y que esté en `rgv_admins`; usa la clave de servidor solo dentro de Supabase. Quitar acceso bloquea la cuenta sin borrar datos.
 - **Imprescindible:** desactivar "Allow new users to sign up" en Supabase. Sin eso, alguien podría crear cuenta llamando directamente a la API.
 
 ## Pendiente de configurar en el panel de Supabase (manual)

@@ -435,6 +435,21 @@ Cualquier duda, responde a este correo.
 Un saludo,
 RGV Salud`);
 
+const adminMail = (to) => 'mailto:' + to + '?subject=' + encodeURIComponent('Acceso de coordinación a la app de RGV Salud') + '&body=' + encodeURIComponent(
+`Hola:
+
+Te hemos dado acceso como coordinación de RGV a la app de módulos de urgencias. Desde ella puedes ver la disponibilidad recibida, preparar y confirmar la programación y gestionar los accesos de los profesionales.
+
+Cómo entrar:
+1. Abre ${APP_URL}
+2. Escribe este mismo correo.
+3. Te llegará un código de acceso. Escríbelo en la app. No necesitas contraseña.
+
+Te recomendamos activar la verificación en dos pasos en este buzón de correo: quien acceda a él podría entrar en la app.
+
+Un saludo,
+RGV Salud`);
+
 async function viewMedicos() {
   const docs = must(await sb.from('doctors').select('*').order('code'));
   // Estado de acceso: lo da la función "accesos", que solo responde a la coordinación de RGV
@@ -471,7 +486,33 @@ async function viewMedicos() {
           h('td', {}, !d.email || !a ? null : a.access
             ? h('div', { class: 'row' }, h('a', { href: inviteMail(d.email), 'aria-label': 'Reenviar invitación a ' + d.code }, 'Reenviar invitación'), h('button', { class: 'link dark', type: 'button', onclick: () => revoke(d) }, 'Quitar acceso'))
             : h('button', { class: 'btn small', type: 'button', disabled: d.active === false, onclick: () => grant(d) }, 'Dar acceso e invitar'))); })))),
+    adminsCard(fx),
     h('p', { class: 'note' }, '"Dar acceso" crea su cuenta y abre la invitación como borrador en tu programa de correo, para enviarla desde la cuenta de RGV. Quien no tenga acceso no recibe código aunque escriba su correo en la app.'));
+}
+
+// Coordinación RGV: quién es administrador, dar y quitar el permiso
+function adminsCard(fx) {
+  const box = h('div', { class: 'card' }, h('h2', {}, 'Coordinación RGV (administradores)'), h('p', { class: 'note' }, 'Cargando…'));
+  (async () => {
+    let list = [];
+    try { list = await fx({ action: 'admins' }); } catch (e) { box.replaceChildren(h('h2', {}, 'Coordinación RGV (administradores)'), h('span', { class: 'badge err' }, e.message)); return; }
+    const em = h('input', { id: 'newadm', type: 'email', placeholder: 'correo@rgvsalud.es', autocomplete: 'off' });
+    const add = async () => {
+      const v = em.value.trim().toLowerCase(); if (!v) return em.focus();
+      confirmDlg(`¿Dar permiso de administrador a ${v}?`, 'Podrá ver la disponibilidad de todos los profesionales, confirmar la programación y dar o quitar accesos.', 'Dar permiso', async () => {
+        try { await fx({ action: 'admin_add', email: v }); toast('Permiso de administrador dado a ' + v); location.href = adminMail(v); viewMedicos(); } catch (e) { toast(e.message); } });
+    };
+    const rm = (a) => confirmDlg(`¿Quitar el permiso de administrador a ${a.email}?`, 'Dejará de ver los datos de coordinación. Si no es también profesional, ya no podrá entrar en la app.', 'Quitar permiso', async () => {
+      try { await fx({ action: 'admin_remove', email: a.email }); toast('Permiso quitado a ' + a.email); viewMedicos(); } catch (e) { toast(e.message); } });
+    box.replaceChildren(h('h2', {}, 'Coordinación RGV (administradores)'),
+      h('p', { class: 'note' }, 'Ven los datos de todos los profesionales y gestionan la programación y los accesos. Da este permiso solo a quien lo necesite.'),
+      h('table', {}, h('tbody', {}, list.map((a) => h('tr', {}, h('td', {}, h('b', {}, a.email), a.me ? h('span', { class: 'note' }, ' (tú)') : null),
+        h('td', { class: 'note' }, a.last_sign_in ? 'Último acceso: ' + new Date(a.last_sign_in).toLocaleDateString('es-ES') : 'Aún no ha entrado'),
+        h('td', {}, a.me ? null : h('button', { class: 'link dark', type: 'button', onclick: () => rm(a) }, 'Quitar permiso')))))),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('label', { for: 'newadm', class: 'note' }, 'Añadir administrador'), em,
+        h('button', { class: 'btn small', type: 'button', onclick: add }, 'Dar permiso e invitar')));
+  })();
+  return box;
 }
 
 function confirmDlg(title, text, okLabel, onOk) {

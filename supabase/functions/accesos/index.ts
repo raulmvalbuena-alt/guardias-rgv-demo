@@ -1,5 +1,5 @@
 // Accesos a la app: solo la coordinación de RGV da o quita acceso a cada profesional.
-// Acciones: list | grant {code} | revoke {code}
+// Acciones: list | grant {code} | revoke {code} | admins | admin_add {email} | admin_remove {email}
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
 const ORIGINS = ['https://raulmvalbuena-alt.github.io', 'http://localhost:8765'];
@@ -26,7 +26,7 @@ Deno.serve(async (req) => {
   const { data: adms } = await admin.from('rgv_admins').select('email');
   if (!(adms ?? []).some((a) => String(a.email).toLowerCase() === me.email!.toLowerCase())) return json({ error: 'Solo la coordinación de RGV puede gestionar accesos' }, 403);
 
-  let body: { action?: string; code?: string } = {};
+  let body: { action?: string; code?: string; email?: string } = {};
   try { body = await req.json(); } catch { return json({ error: 'Petición no válida' }, 400); }
 
   const users = async () => {
@@ -49,6 +49,34 @@ Deno.serve(async (req) => {
         const u = d.email ? byMail.get(d.email.toLowerCase()) : undefined;
         return { code: d.code, access: !!u && !isBanned(u), last_sign_in: u?.last_sign_in_at ?? null };
       }));
+    }
+
+    // --- Coordinación RGV (administradores)
+    const adminEmails = (adms ?? []).map((a) => String(a.email).toLowerCase());
+    if (body.action === 'admins') {
+      const byMail = new Map((await users()).map((u) => [String(u.email).toLowerCase(), u]));
+      return json(adminEmails.sort().map((e) => { const u = byMail.get(e); return { email: e, me: e === me.email!.toLowerCase(), last_sign_in: u?.last_sign_in_at ?? null }; }));
+    }
+    if (body.action === 'admin_add' || body.action === 'admin_remove') {
+      const email = String(body.email ?? '').trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) return json({ error: 'Correo no válido' }, 400);
+      const existing = (await users()).find((u) => String(u.email).toLowerCase() === email);
+      if (body.action === 'admin_add') {
+        if (!adminEmails.includes(email)) { const { error } = await admin.from('rgv_admins').insert({ email }); if (error) throw error; }
+        if (existing) { const { error } = await admin.auth.admin.updateUserById(existing.id, { ban_duration: 'none' }); if (error) throw error; }
+        else { const { error } = await admin.auth.admin.createUser({ email, email_confirm: true }); if (error) throw error; }
+        return json({ ok: true });
+      }
+      if (email === me.email!.toLowerCase()) return json({ error: 'No puedes quitarte tu propio permiso de administrador' }, 400);
+      if (!adminEmails.includes(email)) return json({ ok: true });
+      if (adminEmails.length <= 1) return json({ error: 'Tiene que quedar al menos un administrador' }, 400);
+      const { error } = await admin.from('rgv_admins').delete().eq('email', (adms ?? []).find((a) => String(a.email).toLowerCase() === email)!.email);
+      if (error) throw error;
+      // Si no es también profesional, su cuenta deja de servir: se bloquea
+      const { data: docs } = await admin.from('doctors').select('email');
+      const asDoc = (docs ?? []).some((d) => String(d.email ?? '').toLowerCase() === email);
+      if (!asDoc && existing) await admin.auth.admin.updateUserById(existing.id, { ban_duration: '876000h' });
+      return json({ ok: true });
     }
 
     if (!/^P\d{2,3}$/.test(body.code ?? '')) return json({ error: 'Código de profesional no válido' }, 400);
