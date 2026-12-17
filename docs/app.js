@@ -52,6 +52,11 @@ async function boot() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return renderLogin();
   S.email = session.user.email;
+  // Verificación en dos pasos: si la cuenta la tiene activada, se pide el código antes de nada
+  const lvl = (await sb.auth.mfa.getAuthenticatorAssuranceLevel()).data || {};
+  if (lvl.nextLevel === 'aal2' && lvl.currentLevel !== 'aal2') return renderMfaChallenge();
+  // La coordinación RGV está obligada a tenerla: si aún no la ha configurado, primero eso
+  if ((await sb.rpc('rgv_status')).data === 'rgv_sin_2fa') return renderMfaEnroll(true, () => boot());
   const [rgv, code] = await Promise.all([sb.rpc('is_rgv'), sb.rpc('my_code')]);
   S.role = rgv.data ? 'rgv' : code.data ? 'medico' : null; S.code = code.data;
   document.getElementById('who').textContent = S.email + (S.code ? ' · ' + S.code : '') + (S.role === 'rgv' ? ' · RGV' : '');
@@ -62,10 +67,66 @@ async function boot() {
   const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes'], ['revision', 'Revisión de la programación'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mis módulos']];
   S.tab = S.tab || tabs[0][0];
   $tabs.replaceChildren(...tabs.map(([k, t]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; boot(); } }, t)));
-  ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
+  await ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
+  if (S.tab === 'datos') $app.appendChild(await mfaCard());
 }
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role) boot(); });
+
+// ---------- Verificación en dos pasos (app de autenticación) ----------
+function mfaShell(title, ...body) {
+  $tabs.replaceChildren(); document.getElementById('logout').hidden = false;
+  show(h('div', { class: 'card login' }, h('h1', {}, title), ...body));
+}
+async function renderMfaChallenge() {
+  const f = ((await sb.auth.mfa.listFactors()).data || {}).totp || [];
+  const factor = f.find((x) => x.status === 'verified');
+  if (!factor) return renderMfaEnroll(true, () => boot());
+  const msg = h('p', { class: 'note', role: 'alert' });
+  const code = h('input', { id: 'totp', type: 'text', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6, placeholder: '123456', class: 'otp' });
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault(); msg.textContent = '';
+    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.value.replace(/\D/g, '') });
+    if (error) { msg.textContent = 'Código incorrecto o caducado. Usa el que muestra ahora tu app de autenticación.'; code.select(); } else boot();
+  } }, h('div', { class: 'field' }, h('label', { for: 'totp' }, 'Código de tu app de autenticación'), code), h('button', { class: 'btn wide', type: 'submit' }, 'Verificar'), msg);
+  mfaShell('Verificación en dos pasos', h('p', { class: 'sub' }, 'Abre tu app de autenticación (Google Authenticator, Microsoft Authenticator…) y escribe el código de 6 cifras de "RGV Salud".'), form,
+    h('p', { class: 'note' }, 'Si has perdido el móvil, pide a otro administrador de RGV que restablezca tu verificación.'));
+  setTimeout(() => code.focus(), 50);
+}
+async function renderMfaEnroll(mandatory, onDone) {
+  // Limpia altas a medias y empieza una nueva
+  const all = ((await sb.auth.mfa.listFactors()).data || {}).all || [];
+  for (const x of all.filter((x) => x.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: x.id });
+  const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'RGV Salud ' + new Date().toISOString().slice(0, 10), issuer: 'RGV Salud' });
+  if (error) return mfaShell('Verificación en dos pasos', h('p', { class: 'sub' }, 'No se pudo iniciar la configuración. Vuelve a intentarlo en unos minutos.'));
+  const msg = h('p', { class: 'note', role: 'alert' });
+  const code = h('input', { id: 'totp', type: 'text', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6, placeholder: '123456', class: 'otp' });
+  const form = h('form', { onsubmit: async (e) => {
+    e.preventDefault(); msg.textContent = '';
+    const { error: ve } = await sb.auth.mfa.challengeAndVerify({ factorId: data.id, code: code.value.replace(/\D/g, '') });
+    if (ve) { msg.textContent = 'Código incorrecto. Comprueba que has escaneado el código QR y escribe el código actual.'; code.select(); }
+    else { toast('Verificación en dos pasos activada'); onDone(); }
+  } }, h('div', { class: 'field' }, h('label', { for: 'totp' }, '3. Escribe el código de 6 cifras que muestra la app'), code), h('button', { class: 'btn wide', type: 'submit' }, 'Activar'), msg);
+  mfaShell('Activa la verificación en dos pasos',
+    h('p', { class: 'sub' }, mandatory ? 'Es obligatoria para la coordinación de RGV, porque ve los datos de todos los profesionales. Solo se configura una vez.' : 'Además del código del correo, te pediremos el de tu app de autenticación. Así nadie puede entrar aunque acceda a tu correo.'),
+    h('p', {}, '1. Instala en el móvil una app de autenticación (Google Authenticator, Microsoft Authenticator…).'),
+    h('p', {}, '2. En la app, añade una cuenta escaneando este código:'),
+    h('img', { src: data.totp.qr_code, alt: 'Código QR para la app de autenticación', width: 200, height: 200, class: 'qr' }),
+    h('p', { class: 'note' }, 'Si no puedes escanearlo, introduce esta clave a mano: ', h('code', { class: 'secret' }, data.totp.secret)),
+    form,
+    !mandatory ? h('button', { class: 'link dark', type: 'button', onclick: async () => { await sb.auth.mfa.unenroll({ factorId: data.id }); onDone(); } }, 'Cancelar') : null);
+  setTimeout(() => code.focus(), 50);
+}
+// Tarjeta en "Mis preferencias": la verificación es opcional para los profesionales
+async function mfaCard() {
+  const f = (((await sb.auth.mfa.listFactors()).data || {}).totp || []).filter((x) => x.status === 'verified');
+  return h('div', { class: 'card' }, h('h2', {}, 'Verificación en dos pasos'),
+    f.length ? [h('p', {}, h('span', { class: 'badge ok' }, 'Activada'), ' Al entrar te pedimos también el código de tu app de autenticación.'),
+      h('button', { class: 'btn sec small', type: 'button', onclick: () => confirmDlg('¿Desactivar la verificación en dos pasos?', 'Para entrar bastará con el código que te llega por correo.', 'Desactivar', async () => {
+        for (const x of f) await sb.auth.mfa.unenroll({ factorId: x.id }); toast('Verificación en dos pasos desactivada'); await sb.auth.refreshSession(); boot(); }) }, 'Desactivar')]
+    : [h('p', { class: 'note' }, 'Opcional. Además del código del correo, te pediremos el de una app de autenticación del móvil. Así nadie puede entrar aunque acceda a tu correo.'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => renderMfaEnroll(false, () => { S.tab = 'datos'; boot(); }) }, 'Activar')]);
+}
 
 function renderLogin(sentTo) {
   $tabs.replaceChildren();
@@ -482,7 +543,8 @@ async function viewMedicos() {
           h('td', {}, h('input', { type: 'checkbox', checked: d.is_senior, 'aria-label': 'Sénior ' + d.code, onchange: (e) => save(d, { is_senior: e.target.checked }) })),
           h('td', {}, h('input', { type: 'checkbox', checked: d.active !== false, 'aria-label': 'Activo ' + d.code, onchange: (e) => save(d, { active: e.target.checked }) })),
           h('td', {}, !d.email ? h('span', { class: 'note' }, 'Sin correo') : !a ? h('span', { class: 'note' }, '—')
-            : h('div', {}, h('span', { class: 'badge ' + (a.access ? 'ok' : '') }, a.access ? 'Con acceso' : 'Sin acceso'), a.access ? h('div', { class: 'note' }, when(a.last_sign_in)) : null)),
+            : h('div', {}, h('span', { class: 'badge ' + (a.access ? 'ok' : '') }, a.access ? 'Con acceso' : 'Sin acceso'), a.access ? h('div', { class: 'note' }, when(a.last_sign_in)) : null,
+                a.mfa ? h('div', { class: 'note' }, 'Verificación en 2 pasos · ', h('button', { class: 'link dark', type: 'button', onclick: () => resetMfa(d.email) }, 'restablecer')) : null)),
           h('td', {}, !d.email || !a ? null : a.access
             ? h('div', { class: 'row' }, h('a', { href: inviteMail(d.email), 'aria-label': 'Reenviar invitación a ' + d.code }, 'Reenviar invitación'), h('button', { class: 'link dark', type: 'button', onclick: () => revoke(d) }, 'Quitar acceso'))
             : h('button', { class: 'btn small', type: 'button', disabled: d.active === false, onclick: () => grant(d) }, 'Dar acceso e invitar'))); })))),
@@ -508,11 +570,18 @@ function adminsCard(fx) {
       h('p', { class: 'note' }, 'Ven los datos de todos los profesionales y gestionan la programación y los accesos. Da este permiso solo a quien lo necesite.'),
       h('table', {}, h('tbody', {}, list.map((a) => h('tr', {}, h('td', {}, h('b', {}, a.email), a.me ? h('span', { class: 'note' }, ' (tú)') : null),
         h('td', { class: 'note' }, a.last_sign_in ? 'Último acceso: ' + new Date(a.last_sign_in).toLocaleDateString('es-ES') : 'Aún no ha entrado'),
+        h('td', {}, h('span', { class: 'badge ' + (a.mfa ? 'ok' : 'warn') }, a.mfa ? '2 pasos activada' : '2 pasos pendiente'),
+          a.mfa && !a.me ? [' · ', h('button', { class: 'link dark', type: 'button', onclick: () => resetMfa(a.email) }, 'restablecer')] : null),
         h('td', {}, a.me ? null : h('button', { class: 'link dark', type: 'button', onclick: () => rm(a) }, 'Quitar permiso')))))),
       h('div', { class: 'row', style: 'margin-top:12px' }, h('label', { for: 'newadm', class: 'note' }, 'Añadir administrador'), em,
         h('button', { class: 'btn small', type: 'button', onclick: add }, 'Dar permiso e invitar')));
   })();
   return box;
+}
+
+function resetMfa(email) {
+  confirmDlg(`¿Restablecer la verificación en dos pasos de ${email}?`, 'Úsalo si ha perdido el móvil. La próxima vez que entre tendrá que configurarla de nuevo (obligatorio si es de la coordinación).', 'Restablecer', async () => {
+    try { const { error } = await sb.functions.invoke('accesos', { body: { action: 'mfa_reset', email } }); if (error) throw error; toast('Verificación restablecida'); viewMedicos(); } catch (e) { toast('No se pudo restablecer'); } });
 }
 
 function confirmDlg(title, text, okLabel, onOk) {

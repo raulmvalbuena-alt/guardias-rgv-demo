@@ -1,5 +1,6 @@
 // Accesos a la app: solo la coordinación de RGV da o quita acceso a cada profesional.
-// Acciones: list | grant {code} | revoke {code} | admins | admin_add {email} | admin_remove {email}
+// Acciones: list | grant {code} | revoke {code} | admins | admin_add {email} | admin_remove {email} | mfa_reset {email}
+// Exige que quien llama sea de la coordinación RGV y haya completado la verificación en dos pasos (aal2).
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 
 const ORIGINS = ['https://raulmvalbuena-alt.github.io', 'http://localhost:8765'];
@@ -23,6 +24,10 @@ Deno.serve(async (req) => {
   const { data: who, error: e1 } = token ? await admin.auth.getUser(token) : { data: null, error: true } as any;
   const me = who?.user;
   if (e1 || !me?.email || !me.email_confirmed_at) return json({ error: 'Sesión no válida' }, 401);
+  // El token ya está validado por getUser: leemos su nivel de verificación (aal)
+  let aal = 'aal1';
+  try { const p = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'); aal = JSON.parse(atob(p + '='.repeat((4 - p.length % 4) % 4))).aal ?? 'aal1'; } catch { /* aal1 */ }
+  if (aal !== 'aal2') return json({ error: 'Completa la verificación en dos pasos para gestionar accesos' }, 403);
   const { data: adms } = await admin.from('rgv_admins').select('email');
   if (!(adms ?? []).some((a) => String(a.email).toLowerCase() === me.email!.toLowerCase())) return json({ error: 'Solo la coordinación de RGV puede gestionar accesos' }, 403);
 
@@ -40,6 +45,7 @@ Deno.serve(async (req) => {
     return out;
   };
   const isBanned = (u: any) => !!u.banned_until && new Date(u.banned_until) > new Date();
+  const hasMfa = (u: any) => (u?.factors ?? []).some((f: any) => f.status === 'verified');
 
   try {
     if (body.action === 'list') {
@@ -47,7 +53,7 @@ Deno.serve(async (req) => {
       const byMail = new Map((await users()).map((u) => [String(u.email).toLowerCase(), u]));
       return json((docs ?? []).map((d) => {
         const u = d.email ? byMail.get(d.email.toLowerCase()) : undefined;
-        return { code: d.code, access: !!u && !isBanned(u), last_sign_in: u?.last_sign_in_at ?? null };
+        return { code: d.code, access: !!u && !isBanned(u), last_sign_in: u?.last_sign_in_at ?? null, mfa: hasMfa(u) };
       }));
     }
 
@@ -55,7 +61,18 @@ Deno.serve(async (req) => {
     const adminEmails = (adms ?? []).map((a) => String(a.email).toLowerCase());
     if (body.action === 'admins') {
       const byMail = new Map((await users()).map((u) => [String(u.email).toLowerCase(), u]));
-      return json(adminEmails.sort().map((e) => { const u = byMail.get(e); return { email: e, me: e === me.email!.toLowerCase(), last_sign_in: u?.last_sign_in_at ?? null }; }));
+      return json(adminEmails.sort().map((e) => { const u = byMail.get(e); return { email: e, me: e === me.email!.toLowerCase(), last_sign_in: u?.last_sign_in_at ?? null, mfa: hasMfa(u) }; }));
+    }
+    if (body.action === 'mfa_reset') {
+      // Restablecer el segundo paso (móvil perdido): borra sus factores; la próxima vez lo vuelve a configurar
+      const email = String(body.email ?? '').trim().toLowerCase();
+      if (email === me.email!.toLowerCase()) return json({ error: 'No puedes restablecer tu propia verificación: pídeselo a otro administrador' }, 400);
+      const u = (await users()).find((x) => String(x.email).toLowerCase() === email);
+      if (!u) return json({ error: 'Cuenta no encontrada' }, 404);
+      const { data: fs, error: le } = await admin.auth.admin.mfa.listFactors({ userId: u.id });
+      if (le) throw le;
+      for (const fct of fs?.factors ?? []) { const { error } = await admin.auth.admin.mfa.deleteFactor({ userId: u.id, id: fct.id }); if (error) throw error; }
+      return json({ ok: true });
     }
     if (body.action === 'admin_add' || body.action === 'admin_remove') {
       const email = String(body.email ?? '').trim().toLowerCase();

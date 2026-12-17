@@ -110,3 +110,5 @@ dialog::backdrop{background:rgba(19,33,44,.4)}
 @media (display-mode:standalone){.top{padding-top:env(safe-area-inset-top)}}
 .brand{display:flex;align-items:center;gap:10px}.logo{border-radius:7px;display:block}
 .btn.small{min-height:36px;padding:0 12px;font-size:13px}
+.qr{display:block;margin:8px auto 12px;border:1px solid var(--line);border-radius:6px;background:#fff;padding:6px}
+.secret{font-size:13px;word-break:break-all;background:var(--soft);padding:2px 6px;border-radius:4px}

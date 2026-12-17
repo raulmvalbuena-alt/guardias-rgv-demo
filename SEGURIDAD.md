@@ -25,6 +25,11 @@
 - Solo RGV da o quita acceso a profesionales y el permiso de administrador (sección "Coordinación RGV"), desde "Profesionales", mediante la función `accesos` (Supabase Edge Function). La función comprueba la sesión, que el correo esté verificado y que esté en `rgv_admins`; usa la clave de servidor solo dentro de Supabase. Quitar acceso bloquea la cuenta sin borrar datos.
 - **Imprescindible:** desactivar "Allow new users to sign up" en Supabase. Sin eso, alguien podría crear cuenta llamando directamente a la API.
 
+## Verificación en dos pasos (17/12/2026)
+- **Coordinación RGV: obligatoria.** `is_rgv()` solo es verdadero con sesión `aal2`; la función `accesos` también exige `aal2`. Sin el segundo paso, un administrador no ve ningún dato de coordinación: la app le obliga a configurarlo (código QR para Google/Microsoft Authenticator).
+- **Profesionales: opcional** desde "Mis preferencias". Si la activan, `my_code()` exige `aal2`, así que entrar solo con el correo ya no basta.
+- Si alguien pierde el móvil, otro administrador lo restablece en "Profesionales". Conviene tener al menos dos administradores.
+
 ## Pendiente de configurar en el panel de Supabase (manual)
 - [ ] Authentication → Sign In / Providers: **desactivar "Allow new users to sign up"** (después de que el correo de RGV haya entrado al menos una vez).
 - [ ] Authentication → URL Configuration: *Site URL* y *Redirect URLs* solo con la dirección de GitHub Pages, sin comodines.
