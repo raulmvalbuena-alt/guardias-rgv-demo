@@ -119,8 +119,8 @@ def solve(run):
             for d in days:
                 if d.weekday() == 5:
                     a = m.NewBoolVar(''); m.AddMaxEquality(a, [X(c, d, k) for k in mods] + [X(c, d + dt.timedelta(1), k) for k in mods] or [0]); we.append(a)
-            if we:
-                o = m.NewIntVar(0, 10, ''); m.Add(o >= sum(we) - p['max_weekends']); pen.append((800, o))
+            if we:  # límite que ha puesto el profesional: no se supera nunca (antes era solo una penalización)
+                m.Add(sum(we) <= p['max_weekends'])
     for d in days:
         for b, w in (('M', 400), ('T', 400), ('N', 60)):
             s = m.NewBoolVar(''); m.Add(s <= sum(blk(c, d, b) for c in DOCS if doctors[c]['is_senior'])); pen.append((w, 1 - s))
