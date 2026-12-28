@@ -627,12 +627,15 @@ async function viewRevision() {
       h('select', { 'aria-label': 'Propuesta', onchange: (e) => { S.runId = +e.target.value; viewRevision(); } }, runs.map((r) => h('option', { value: r.id, selected: r.id === run.id }, `${r.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} (#${r.id}, ${r.status})`))),
       h('button', { class: 'btn sec', type: 'button', onclick: exportXlsx }, 'Exportar a Excel'),
       h('button', { class: 'btn', type: 'button', disabled: pend > 0 || run.status === 'publicado' || runs.some((r) => r.status === 'publicado'), onclick: publish }, run.status === 'publicado' ? 'Confirmada' : runs.some((r) => r.status === 'publicado') ? 'Ya hay otra confirmada' : pend ? `Confirmar programación (${pend} por revisar)` : 'Aprobar y publicar')),
+    h('nav', { class: 'subtabs', 'aria-label': 'Vistas de la programación' }, [['cuadrante', 'Cuadrante'], ['evaluacion', 'Evaluación']].map(([k, t]) =>
+      h('button', { type: 'button', 'aria-current': (S.revView || 'cuadrante') === k ? 'page' : null, onclick: () => { S.revView = k; viewRevision(); } }, t))),
+    S.revView === 'evaluacion' ? await evalView(p, run, asg, docs, prefs) : [
     h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('h2', {}, 'Por revisar (seguridad del servicio)'), appr.length ? appr.map((a) => h('div', { class: 'toggle' }, h('div', {}, h('b', {}, `${nm(a.doctor)} · ${a.kind}`), h('div', { class: 'note' }, a.detail)),
         a.decision === 'pendiente' ? h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => decide(a.id, 'aprobado') }, 'Validar'), h('button', { class: 'btn sec', type: 'button', onclick: () => decide(a.id, 'cambiar') }, 'Cambiar'))
           : h('span', { class: 'badge ' + (a.decision === 'aprobado' ? 'ok' : 'warn') }, a.decision === 'aprobado' ? 'Validado' : 'Proponer a otro en la tabla'))) : h('p', { class: 'note' }, 'Nada pendiente.')),
       h('div', { class: 'card' }, h('h2', {}, 'Peticiones incompatibles'), conf.length ? conf.map((c) => h('p', { class: 'note' }, c.detail)) : h('p', { class: 'note' }, 'Ninguna.')),
-      h('div', { class: 'card' }, h('h2', {}, 'Por encima de su máximo (' + MES[D(p.start_date).getMonth()] + ')'), over.length ? h('table', {}, h('tbody', {}, over.map(([c, hh]) => h('tr', {}, h('td', {}, h('b', {}, c)), h('td', {}, `${hh} h de ${pf[c].hours_max} h`), h('td', {}, '+' + (hh - pf[c].hours_max) + ' h'))))) : h('p', { class: 'note' }, 'Nadie supera su máximo.'))),
+      h('div', { class: 'card' }, h('h2', {}, 'Por encima de su máximo (' + MES[D(p.start_date).getMonth()] + ')'), over.length ? h('table', {}, h('tbody', {}, over.map(([c, hh]) => h('tr', {}, h('td', {}, h('b', {}, nm(c))), h('td', {}, `${hh} h de ${pf[c].hours_max} h`), h('td', {}, '+' + (hh - pf[c].hours_max) + ' h'))))) : h('p', { class: 'note' }, 'Nadie supera su máximo.'))),
     run.status === 'publicado' ? (() => {
       const cancel = rchg.filter((c) => c.kind === 'cancelacion' && !(g[c.day + '|' + c.module] || {}).doctor);
       return [cancel.length ? h('div', { class: 'card' }, h('span', { class: 'badge err' }, `${cancel.length} módulo${cancel.length > 1 ? 's' : ''} sin cubrir por cancelación`),
@@ -648,7 +651,111 @@ async function viewRevision() {
           return h('tr', {}, h('td', {}, h('b', {}, nm(c))), h('td', {}, h('span', { class: 'badge ' + (!a ? '' : a.status === 'aceptado' ? 'ok' : 'err') }, !a ? 'Sin respuesta' : a.status === 'aceptado' ? 'Aceptado' : 'Incidencia')),
             h('td', { class: 'note' }, a ? [a.comment, new Date(a.updated_at).toLocaleString('es-ES')].filter(Boolean).join(' · ') : '')); })))));
     })() : null,
-    h('div', { class: 'card' }, h('h2', {}, 'Programación de módulos'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: módulo sin cubrir. Pulsa una casilla para proponerlo a otro profesional.'), h('div', { class: 'scroll' }, grid)));
+    h('div', { class: 'card' }, h('h2', {}, 'Programación de módulos'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: módulo sin cubrir. Pulsa una casilla para proponerlo a otro profesional.'), h('div', { class: 'scroll' }, grid))]);
+}
+
+// ---------- Evaluación de una propuesta (solo RGV) ----------
+async function evalView(p, run, asg, docs, prefs) {
+  const avail = must(await sb.from('availability').select('doctor,day,module,available').eq('period_id', p.id));
+  const A = {}; avail.forEach((a) => (A[a.doctor + '|' + a.day + '|' + a.module] = a.available));
+  const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x])), dk = Object.fromEntries(docs.map((d) => [d.code, d]));
+  const days = daysOf(p), mod = Object.fromEntries(S.mods.map((m) => [m.code, m])), month = p.start_date.slice(0, 7);
+  const can = (c, d, m) => { const v = A[c + '|' + d + '|' + m]; return v != null ? v : !!pf[c].full_availability; };
+  const isWe = (d) => D(d).getDay() % 6 === 0, weKey = (d) => addDays(d, D(d).getDay() === 0 ? -1 : 0);
+  const codes = prefs.map((x) => x.doctor).filter((c) => dk[c]).sort();
+  // Lo más que puede hacer cada uno con lo que ofreció (un bloque al día, o un doblaje si lo acepta)
+  const cap = (c) => { const x = pf[c], lim = x.max_continuous || 17; let t = 0;
+    days.forEach((d) => { const b = { M: 0, T: 0, N: 0 }; S.mods.forEach((m) => { if (can(c, d, m.code)) b[m.block] = Math.max(b[m.block], m.hours); });
+      let best = Math.max(b.M, b.T, b.N);
+      if (x.accept_mt !== false && b.M && b.T && 14 <= lim) best = Math.max(best, b.M + b.T);
+      if (x.accept_tn !== false && b.T && b.N && 16 <= lim) best = Math.max(best, b.T + b.N);
+      t += best; });
+    return t; };
+  const by = {}; asg.forEach((a) => { if (a.doctor) (by[a.doctor] = by[a.doctor] || []).push(a); });
+  const rows = codes.map((c) => { const L = by[c] || [], x = pf[c];
+    const hh = L.filter((a) => a.day.slice(0, 7) === month).reduce((t, a) => t + mod[a.module].hours, 0);
+    return { c, h: hh, mn: x.hours_min, mx: x.hours_max, n: L.filter((a) => mod[a.module].block === 'N').length, nmax: x.max_nights,
+      we: new Set(L.filter((a) => isWe(a.day)).map((a) => weKey(a.day))).size, wemax: x.max_weekends, todos: x.mode === 'todos', cap: cap(c) }; });
+  const vac = asg.filter((a) => !a.doctor).sort((a, b) => (a.day + mod[a.module].sort).localeCompare(b.day + mod[b.module].sort));
+  const vacH = vac.reduce((t, a) => t + mod[a.module].hours, 0);
+  const R = Object.fromEntries(rows.map((r) => [r.c, r]));
+  const over = rows.filter((r) => r.mx != null && r.h > r.mx).length, reach = rows.filter((r) => r.mn != null && r.h >= r.mn).length;
+  const sen = {}; asg.forEach((a) => { if (a.doctor && dk[a.doctor] && dk[a.doctor].is_senior) sen[a.day + mod[a.module].block] = 1; });
+  const miss = (d, b) => !sen[d + b], noSenN = days.filter((d) => miss(d, 'N')).length;
+  const need = days.reduce((t) => t + S.mods.reduce((u, m) => u + m.hours, 0), 0);
+  const sMin = rows.reduce((t, r) => t + (r.mn || 0), 0), sMax = rows.reduce((t, r) => t + (r.mx || 0), 0), top = Math.max(need, sMin, sMax) || 1;
+  const fmtH = (n) => n.toLocaleString('es-ES', { useGrouping: 'always' }) + ' h';
+  const bar = (label, v, color) => [h('span', {}, label), h('div', { class: 'ebar' }, h('i', { style: `width:${v / top * 100}%;background:${color}` })), h('b', {}, fmtH(v))];
+  // Preferencias que conviene revisar
+  const sig = (c) => { const x = pf[c]; return JSON.stringify([x.full_availability, x.mode, x.hours_min, x.hours_max, x.max_nights, x.max_weekends, x.accept_2nights, x.accept_mt, x.accept_tn, x.max_continuous, x.accept_tm,
+    avail.filter((a) => a.doctor === c).map((a) => a.day + a.module + a.available).sort()]); };
+  const seen = {}, checks = [];
+  codes.forEach((c) => { const k = sig(c); if (seen[k]) checks.push(`Las preferencias de ${nm(c)} son idénticas a las de ${nm(seen[k])}. Confirmar que son las suyas.`); else seen[k] = c; });
+  const short = rows.filter((r) => r.mn && r.cap < r.mn);
+  if (short.length) checks.push(`${short.map((r) => nm(r.c)).join(', ')}: con los días que ofrecieron no llegan a su mínimo. Avisarles por si quieren ofrecer más.`);
+  codes.forEach((c) => { const x = pf[c]; if (x.full_availability || x.max_weekends == null) return;
+    const w = new Set(avail.filter((a) => a.doctor === c && a.available && isWe(a.day)).map((a) => weKey(a.day))).size;
+    if (w > x.max_weekends) checks.push(`${nm(c)} marcó días en ${w} fines de semana con un máximo de ${x.max_weekends}.`); });
+  // Criterio cuando no hay horas para todos
+  const prio = p.priority || 'equidad';
+  const recalc = async (val) => {
+    must(await sb.from('periods').update({ priority: val }).eq('id', p.id));
+    must(await sb.from('runs').insert([{ period_id: p.id, scenario: 'cobertura' }, { period_id: p.id, scenario: 'sin_exceso' }]));
+    S.periods = must(await sb.from('periods').select('*').order('start_date'));
+    toast('Pedido al motor con el nuevo criterio. Las propuestas nuevas aparecerán en unos minutos.'); viewRevision(); };
+  let choice = prio;
+  const radio = (val, title, txt) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'prio', value: val, checked: prio === val, onchange: () => { choice = val; go.disabled = choice === prio; go.textContent = choice === prio ? 'Es el criterio actual' : 'Recalcular las dos propuestas'; } }),
+    h('span', {}, h('b', {}, title), ' · ' + txt));
+  const go = h('button', { class: 'btn', type: 'button', disabled: true, onclick: () => recalc(choice) }, 'Es el criterio actual');
+  const pctCls = (r) => r.mn == null ? '' : r.h >= r.mn ? 'ok' : r.cap < r.mn ? 'own' : '';
+  const note = (r) => r.mn == null ? 'Sin mínimo' : r.h >= r.mn ? 'Llega a su mínimo' : r.cap < r.mn ? `Su oferta no llega (≈${r.cap} h)` : 'Recorte repartido';
+  const SC = Math.max(200, ...rows.map((r) => Math.max(r.h, r.mx || 0)));
+  return [
+    h('div', { class: 'kpis' },
+      h('div', { class: 'kpi' }, h('span', {}, 'Módulos cubiertos'), h('b', {}, `${asg.length - vac.length} / ${asg.length}`)),
+      h('div', { class: 'kpi' + (vac.length ? ' red' : '') }, h('span', {}, 'Horas sin cubrir'), h('b', {}, `${vacH} h · ${vac.length}`)),
+      h('div', { class: 'kpi' + (over ? ' red' : '') }, h('span', {}, 'Por encima de su máximo'), h('b', {}, String(over))),
+      h('div', { class: 'kpi' }, h('span', {}, 'Llegan a su mínimo'), h('b', {}, `${reach} / ${rows.length}`)),
+      h('div', { class: 'kpi' + (noSenN ? ' org' : '') }, h('span', {}, 'Noches sin sénior'), h('b', {}, `${noSenN} / ${days.length}`))),
+    h('div', { class: 'card ecap' },
+      h('div', {}, h('h2', {}, sMin > need ? 'Las horas mínimas que piden superan las horas del periodo' : 'Horas del periodo frente a lo que piden'),
+        h('p', { class: 'note' }, sMin > need ? `Aunque se cubra todo, faltan al menos ${fmtH(sMin - need)} para que todos lleguen a su mínimo. ${prio === 'equidad' ? 'El motor reparte ese recorte entre todos.' : 'El motor da prioridad a «Quiero todos los que marco».'} Quien ofreció pocos días queda por debajo por su propia oferta.` : 'Hay horas suficientes para que todos lleguen a su mínimo.')),
+      h('div', { class: 'ebars' }, bar('Horas a cubrir', need, 'var(--navy)'), bar('Suma de mínimos', sMin, '#B35C00'), bar('Suma de máximos', sMax, '#8FA3B0'))),
+    h('div', { class: 'evgrid' },
+      h('div', { class: 'card flush' },
+        h('div', { class: 'row between ehead' }, h('h2', {}, 'Horas por profesional'),
+          h('div', { class: 'elegend' }, h('span', {}, h('i', { class: 'band' }), 'Entre su mínimo y su máximo'), h('span', {}, h('i', { class: 'tick' }), 'Su mínimo'), h('span', {}, h('i', { class: 'fill' }), 'Horas propuestas'))),
+        h('div', { class: 'scroll' }, h('table', { class: 'evt' },
+          h('thead', {}, h('tr', {}, ['Profesional', 'Horas', `Sobre 0–${SC} h`, 'Del mínimo', 'Noches', 'Fines sem.', 'Observación'].map((t, i) => h('th', { scope: 'col', class: [1, 3, 4, 5].includes(i) ? 'num' : '' }, t)))),
+          h('tbody', {}, rows.map((r) => h('tr', {},
+            h('th', { scope: 'row' }, h('div', {}, nm(r.c)), h('div', { class: 'note' }, (dk[r.c].is_senior ? 'sénior · ' : '') + (r.todos ? 'quiere todos' : 'le vale cualquiera'))),
+            h('td', { class: 'num' }, h('b', {}, r.h + ' h'), h('div', { class: 'note' }, `${r.mn ?? '—'}–${r.mx ?? '—'} h`)),
+            h('td', {}, h('div', { class: 'hbar' },
+              r.mn != null ? h('i', { class: 'band', style: `left:${r.mn / SC * 100}%;width:${(Math.min(r.mx ?? SC, SC) - r.mn) / SC * 100}%` }) : null,
+              h('i', { class: 'fill', style: `width:${Math.min(r.h, SC) / SC * 100}%` }),
+              r.mn != null ? h('i', { class: 'tick', style: `left:calc(${r.mn / SC * 100}% - 1px)` }) : null)),
+            h('td', { class: 'num pct ' + pctCls(r) }, r.mn ? Math.round(100 * r.h / r.mn) + ' %' : '—'),
+            h('td', { class: 'num' }, r.nmax === 0 ? '—' : `${r.n} / ${r.nmax ?? '—'}`),
+            h('td', { class: 'num' }, `${r.we} / ${r.wemax ?? '—'}`),
+            h('td', { class: 'pct ' + pctCls(r) }, note(r)))))))),
+      h('div', {},
+        h('div', { class: 'card' }, h('h2', {}, `Módulos sin cubrir · ${vac.length}`),
+          vac.length ? vac.map((a) => { const who = codes.filter((c) => can(c, a.day, a.module)), full = who.filter((c) => R[c].wemax != null && R[c].we >= R[c].wemax);
+            return h('div', { class: 'gap' }, h('span', { class: 'gmod' }, a.module),
+              h('div', {}, h('b', {}, `${DOWL[D(a.day).getDay()]} ${D(a.day).getDate()} de ${MES[D(a.day).getMonth()]}`), h('div', { class: 'note' }, !who.length ? 'Nadie lo ofrece.'
+                : isWe(a.day) && full.length === who.length ? `${who.length} lo ofrecen; todos han usado ya sus fines de semana.`
+                : `${who.length} lo ofrecen; ninguno puede sin romper sus límites o los descansos.`))); }) : h('p', { class: 'note' }, 'Todo cubierto.'),
+          vac.length && vac.every((a) => isWe(a.day)) ? h('p', { class: 'note' }, 'Todos caen en fin de semana: preguntar quién acepta un fin de semana más es lo que más cobertura añade.') : null),
+        h('div', { class: 'card' }, h('h2', {}, 'Sénior en cada bloque'),
+          h('div', { class: 'sgrid', style: `--n:${days.length}` }, [['Mañana', 'M'], ['Tarde', 'T'], ['Noche', 'N']].map(([t, b]) => [h('span', { class: 'note' }, t),
+            h('div', { class: 'scells' }, days.map((d) => h('i', { class: miss(d, b) ? 'no' : '', title: `${fmt(d)} · ${t}: ${miss(d, b) ? 'sin sénior' : 'con sénior'}` })))]),
+            h('span', {}), h('div', { class: 'scells marks' }, days.map((d) => h('span', {}, D(d).getDay() === 1 || d === days[0] ? String(D(d).getDate()) : '')))),
+          h('div', { class: 'elegend' }, h('span', {}, h('i', { class: 'sen' }), 'Con sénior'), h('span', {}, h('i', { class: 'nosen' }), 'Sin sénior'))),
+        h('div', { class: 'card' }, h('h2', {}, `Preferencias que revisar · ${checks.length}`), checks.length ? h('ul', { class: 'checks' }, checks.map((t) => h('li', {}, t))) : h('p', { class: 'note' }, 'Nada que revisar.')),
+        h('div', { class: 'card decide' }, h('h2', {}, 'Cuando no hay horas para todos, ¿qué va primero?'),
+          radio('equidad', 'Repartir el recorte', 'nadie queda muy lejos de su mínimo'),
+          radio('todos', 'Respetar «Quiero todos los que marco»', 'quien lo pidió recibe lo que marcó; otros bajan más de su mínimo'),
+          p.status === 'publicado' ? h('p', { class: 'note' }, 'La programación de este periodo ya está confirmada.') : go)))];
 }
 
 const APP_URL = location.origin + location.pathname;

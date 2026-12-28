@@ -111,7 +111,7 @@ def solve(run):
             sh = m.NewIntVar(0, 400, ''); m.Add(sh >= p['hours_min'] - h); pen.append((40, sh))
             # Equidad: si no hay horas para todos, quedarse muy lejos del mínimo cuesta cada vez más,
             # así el recorte se reparte entre todos en lugar de caer sobre unos pocos
-            for frac, w in ((0.10, 40), (0.25, 80), (0.40, 160)):
+            for frac, w in (((0.10, 40), (0.25, 80), (0.40, 160)) if period.get('priority', 'equidad') == 'equidad' else ()):
                 e = m.NewIntVar(0, 400, ''); m.Add(e >= p['hours_min'] - h - int(p['hours_min'] * frac)); pen.append((w, e))
         if p['mode'] == 'todos':
             for d in days:
