@@ -174,7 +174,7 @@ async function pushCard(compact) {
 // ---------- Verificación en dos pasos (app de autenticación) ----------
 function mfaShell(title, ...body) {
   $tabs.replaceChildren(); document.getElementById('logout').hidden = false;
-  show(h('div', { class: 'card login' }, h('h1', {}, title), ...body));
+  show(h('div', { class: 'card login' }, h('img', { src: 'brand/logo-rgv-salud.svg', alt: 'RGV Salud', class: 'login-logo', width: 220, height: 77 }), h('h1', {}, title), ...body));
 }
 async function renderMfaChallenge() {
   const f = ((await sb.auth.mfa.listFactors()).data || {}).totp || [];
@@ -271,7 +271,7 @@ function renderLogin(sentTo) {
       h('div', { class: 'row' }, h('button', { class: 'link dark', type: 'button', onclick: () => renderLogin() }, 'Usar otro correo o pedir un código nuevo')));
     setTimeout(() => code.focus(), 50);
   }
-  show(h('div', { class: 'card login' }, h('h1', {}, 'RGV Salud · Urgencias'),
+  show(h('div', { class: 'card login' }, h('img', { src: 'brand/logo-rgv-salud.svg', alt: 'RGV Salud', class: 'login-logo', width: 220, height: 77 }), h('h1', { style: 'text-align:center' }, 'Urgencias'),
     !sentTo ? h('p', { class: 'sub' }, 'El acceso es por invitación de RGV. Escribe tu correo y te enviaremos un código para entrar.') : null, form));
 }
 
