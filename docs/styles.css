@@ -156,3 +156,5 @@ dialog.wide{max-width:min(820px,96vw);width:100%}
 .pgrid tr.we th{background:#F7F8F9}
 .pgrid td.on.M{background:var(--M);color:#2E2100}.pgrid td.on.T{background:var(--T);color:#fff}.pgrid td.on.N{background:var(--N);color:#fff}
 .pgrid tbody th{width:96px}.elegend .m{width:10px;height:10px;background:var(--M)}.elegend .t{width:10px;height:10px;background:var(--T)}.elegend .n{width:10px;height:10px;background:var(--N)}
+.h3{font-size:13px;margin:10px 0 4px;color:var(--navy)}.warntx{color:#8A4A00;margin-top:2px}
+.news li{margin-bottom:6px}

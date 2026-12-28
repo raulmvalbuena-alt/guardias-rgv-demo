@@ -1,5 +1,5 @@
 // Notificaciones push de la app (Web Push).
-// Acciones: vapid (clave pública para suscribirse) | notify {change_id} | notify {swap_id}
+// Acciones: vapid (clave pública para suscribirse) | notify {change_id} | notify {swap_id} | notify {prefs: true}
 // Las claves VAPID se generan aquí la primera vez y se guardan en push_config (solo servidor).
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import webpush from 'npm:web-push@3.6.7';
@@ -21,7 +21,7 @@ Deno.serve(async (req) => {
   const { data: who, error: e1 } = token ? await admin.auth.getUser(token) : ({ data: null, error: true } as any);
   if (e1 || !who?.user) return json({ error: 'Sesión no válida' }, 401);
   const me = who.user;
-  let body: { action?: string; change_id?: number; swap_id?: number } = {};
+  let body: { action?: string; change_id?: number; swap_id?: number; prefs?: boolean } = {};
   try { body = await req.json(); } catch { return json({ error: 'Petición no válida' }, 400); }
 
   // Claves VAPID: se crean una vez y no salen del servidor (salvo la pública)
@@ -40,7 +40,7 @@ Deno.serve(async (req) => {
     const users: any[] = [];
     for (let p = 1; p < 20; p++) { const { data, error } = await admin.auth.admin.listUsers({ page: p, perPage: 1000 }); if (error) throw error; users.push(...data.users); if (data.users.length < 1000) break; }
     const idByMail = new Map(users.map((u) => [String(u.email).toLowerCase(), u.id]));
-    const { data: adms } = await admin.from('rgv_admins').select('email');
+    const { data: adms } = await admin.from('rgv_admins').select('email, notify_prefs');
     const adminIds = (adms ?? []).map((a) => idByMail.get(String(a.email).toLowerCase())).filter(Boolean) as string[];
     const docIds = async (codes: (string | null)[]) => {
       const cs = codes.filter(Boolean) as string[]; if (!cs.length) return [];
@@ -72,6 +72,23 @@ Deno.serve(async (req) => {
           .match({ run_id: r.run_id, day: r.day, module: r.module, kind: 'cambio' }).is('notified_at', null);
       }
       await admin.from('swap_requests').update({ notified_status: r.status }).eq('id', r.id);
+    } else if (body.prefs) {
+      // Preferencias enviadas o modificadas por quien llama: solo las suyas y solo las que aún no se han avisado
+      const { data: doc } = await admin.from('doctors').select('code').eq('email', String(me.email ?? '').toLowerCase()).eq('active', true).maybeSingle();
+      if (!doc) return json({ ok: true, sent: 0 });
+      const { data: evs } = await admin.from('pref_events').select('*').eq('doctor', doc.code).is('notified_at', null);
+      if (!evs?.length) return json({ ok: true, sent: 0 });
+      await admin.from('pref_events').update({ notified_at: new Date().toISOString() }).in('id', evs.map((e) => e.id));
+      const wantIds = (adms ?? []).filter((a) => a.notify_prefs !== false).map((a) => idByMail.get(String(a.email).toLowerCase())).filter(Boolean) as string[];
+      for (const ev of evs) {
+        const { data: per } = await admin.from('periods').select('name').eq('id', ev.period_id).maybeSingle();
+        const { count: got } = await admin.from('prefs').select('doctor', { count: 'exact', head: true }).eq('period_id', ev.period_id).not('submitted_at', 'is', null);
+        const { count: tot } = await admin.from('doctors').select('code', { count: 'exact', head: true }).eq('active', true);
+        const { count: runs } = await admin.from('runs').select('id', { count: 'exact', head: true }).eq('period_id', ev.period_id).in('status', ['ok', 'publicado']);
+        const mod = ev.kind === 'modificada';
+        msgs.push({ ids: wantIds, title: mod ? 'Preferencias modificadas' : 'Preferencias recibidas',
+          body: `${ev.doctor} · ${per?.name ?? ''}` + (mod ? (runs ? '. Las propuestas ya generadas no incluyen el cambio.' : '.') : ` (${got ?? '?'} de ${tot ?? '?'} recibidas).`), tag: 'pref' + ev.id });
+      }
     } else return json({ error: 'Falta el aviso' }, 400);
 
     // Envío: a todos los dispositivos de cada destinatario (menos el de quien lo provoca)

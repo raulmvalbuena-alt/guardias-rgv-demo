@@ -83,15 +83,24 @@ sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role && !S.enro
 
 // ---------- Avisos ----------
 // Pide al servidor que envíe las notificaciones push de un cambio (si falla, el cambio ya está hecho y registrado)
-function notify(ref) { if (ref && (ref.change_id || ref.swap_id)) sb.functions.invoke('avisos', { body: { action: 'notify', ...ref } }).catch(() => {}); }
+function notify(ref) { if (ref && (ref.change_id || ref.swap_id || ref.prefs)) sb.functions.invoke('avisos', { body: { action: 'notify', ...ref } }).catch(() => {}); }
+// Avisar a RGV de que un profesional ha enviado o cambiado sus preferencias: se espera un poco para agrupar cambios seguidos
+let prefTimer = null;
+function prefsChanged(now) {
+  clearTimeout(prefTimer);
+  if (now) return notify({ prefs: true });
+  prefTimer = setTimeout(() => { prefTimer = null; notify({ prefs: true }); }, 20000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && prefTimer) prefsChanged(true); });
 
 // Coordinación: cambios que esa persona aún no ha visto
 async function countNews() {
   const seen = (must(await sb.from('rgv_seen').select('seen_at')) [0] || {}).seen_at || '1970-01-01';
-  const [{ count: c1 }, { count: c2 }] = await Promise.all([
+  const [{ count: c1 }, { count: c2 }, { count: c3 }] = await Promise.all([
     sb.from('assignment_changes').select('id', { count: 'exact', head: true }).gt('changed_at', seen),
-    sb.from('swap_requests').select('id', { count: 'exact', head: true }).gt('created_at', seen)]);
-  return (c1 || 0) + (c2 || 0);
+    sb.from('swap_requests').select('id', { count: 'exact', head: true }).gt('created_at', seen),
+    sb.from('pref_events').select('id', { count: 'exact', head: true }).gt('updated_at', seen)]);
+  return (c1 || 0) + (c2 || 0) + (c3 || 0);
 }
 async function newsCard() {
   const seen = (must(await sb.from('rgv_seen').select('seen_at'))[0] || {}).seen_at || '1970-01-01';
@@ -108,12 +117,30 @@ async function newsCard() {
   const K = { ajuste_rgv: 'Ajuste de RGV', cambio: 'Cambio entre profesionales', cancelacion: 'Cancelación' };
   const line = (c) => h('li', {}, h('b', {}, `${fmt(c.day)} · ${c.module}`), ` — ${K[c.kind]}: ${c.old_doctor ? nm(c.old_doctor) : 'vacante'} → ${c.new_doctor ? nm(c.new_doctor) : 'sin cubrir'}`, c.reason ? h('span', { class: 'note' }, ` · «${c.reason}»`) : null);
   const markSeen = async () => { must(await sb.from('rgv_seen').upsert({ seen_at: new Date().toISOString() })); boot(); };
+  // Preferencias enviadas o modificadas desde la última vez
+  const pev = must(await sb.from('pref_events').select('*').gt('updated_at', seen).order('updated_at', { ascending: false }).limit(30));
+  const pids = [...new Set(pev.map((e) => e.period_id))];
+  const pruns = pids.length ? must(await sb.from('runs').select('period_id,finished_at,status').in('period_id', pids).in('status', ['ok', 'publicado'])) : [];
+  const stale = (e) => e.kind === 'modificada' && pruns.some((r) => r.period_id === e.period_id && r.finished_at && r.finished_at < e.updated_at);
+  const openPrefs = async (e) => { const per = S.periods.find((x) => x.id === e.period_id), d = (must(await sb.from('doctors').select('*').eq('code', e.doctor)))[0];
+    const x = (must(await sb.from('prefs').select('*').eq('period_id', e.period_id).eq('doctor', e.doctor)))[0];
+    if (per && d && x) showPrefs(per, d, x); };
+  const pline = (e) => { const per = S.periods.find((x) => x.id === e.period_id);
+    return h('li', {}, h('b', {}, nm(e.doctor)), ` ${e.kind === 'enviada' ? 'ha enviado' : 'ha modificado'} sus preferencias · ${per ? per.name : ''} · ${new Date(e.updated_at).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' })} `,
+      h('button', { class: 'btn sec small', type: 'button', onclick: () => openPrefs(e) }, 'Ver'),
+      stale(e) ? h('div', { class: 'note warntx' }, 'Las propuestas de este periodo son anteriores al cambio: vuelve a generarlas para tenerlo en cuenta.') : null); };
+  const wants = (await sb.rpc('my_notify_prefs')).data !== false;
+  const prefSwitch = h('label', { class: 'radio', style: 'padding:0' }, h('input', { type: 'checkbox', checked: wants, onchange: async (ev) => {
+    const { error } = await sb.rpc('set_notify_prefs', { p: ev.target.checked }); toast(error ? 'No se pudo guardar' : ev.target.checked ? 'Te avisaremos de las preferencias recibidas' : 'Ya no te avisaremos de las preferencias recibidas'); } }),
+    h('span', {}, 'Avisarme en el móvil cuando un profesional envíe o cambie sus preferencias'));
   return h('div', { class: 'card news' }, h('div', { class: 'row between' }, h('h2', {}, 'Novedades'), await pushCard(true)),
+    pev.length ? [h('h3', { class: 'h3' }, `Preferencias · ${pev.length}`), h('ul', {}, pev.map(pline))] : null,
     urg.length ? h('div', { class: 'urgent' }, h('b', {}, `Urgente: ${urg.length} módulo${urg.length > 1 ? 's' : ''} cancelado${urg.length > 1 ? 's' : ''} en los próximos 2 días y sin cubrir`), h('ul', {}, urg.map(line))) : null,
     swp.length ? h('p', {}, h('span', { class: 'badge warn' }, `${swp.length} cambio${swp.length > 1 ? 's' : ''} entre profesionales pendiente${swp.length > 1 ? 's' : ''} de aceptar`)) : null,
-    fresh.length ? [h('ul', {}, fresh.map(line)), h('button', { class: 'btn sec small', type: 'button', onclick: markSeen }, 'Marcar como visto')]
-      : !urg.length && !swp.length ? h('p', { class: 'note' }, 'No hay cambios nuevos desde la última vez.') : null,
-    h('p', { class: 'note' }, 'Para resolver un módulo sin cubrir, abre "Revisión de la programación" del mes y pulsa la casilla en rojo.'));
+    fresh.length ? h('ul', {}, fresh.map(line)) : null,
+    fresh.length || pev.length ? h('button', { class: 'btn sec small', type: 'button', onclick: markSeen }, 'Marcar como visto')
+      : !urg.length && !swp.length ? h('p', { class: 'note' }, 'No hay novedades desde la última vez.') : null,
+    h('p', { class: 'note' }, 'Para resolver un módulo sin cubrir, abre "Revisión de la programación" del mes y pulsa la casilla en rojo.'), prefSwitch);
 }
 
 // Notificaciones push en este dispositivo
@@ -290,7 +317,7 @@ async function viewDatos() {
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault(); const v = (id) => form.querySelector('#' + id).value;
     Object.assign(pref, { full_availability: v('full') === 'true', mode: v('mode'), hours_min: v('hmin') || null, hours_max: v('hmax') || null, max_nights: v('nmax') === '' ? null : +v('nmax'), max_weekends: v('wmax') === '' ? null : +v('wmax'), max_continuous: +v('cont'), notes: form.querySelector('#notes').value || null, updated_at: new Date().toISOString() });
-    must(await sb.from('prefs').upsert(pref)); toast('Datos guardados'); S.tab = 'calendario'; boot();
+    must(await sb.from('prefs').upsert(pref)); if (pref.submitted_at) prefsChanged(); toast('Datos guardados'); S.tab = 'calendario'; boot();
   } },
     h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('h2', {}, 'Disponibilidad y horas'),
@@ -356,11 +383,12 @@ async function viewCalendario() {
   const d = days[S.sel], cs = check(d), dd = D(d);
   let th = 0, tn = 0, tr = 0;
   days.forEach((x) => { th += maxDay((m) => eff(x, m), pref); if (eff(x, 'N1') || eff(x, 'N2')) tn++; if (check(x).msgs.some((y) => y[0] === 'r')) tr++; });
-  const save = async (patch) => { must(await sb.from('prefs').upsert({ ...pref, ...patch, updated_at: new Date().toISOString() })); viewCalendario(); };
+  const save = async (patch) => { must(await sb.from('prefs').upsert({ ...pref, ...patch, updated_at: new Date().toISOString() })); if (pref.submitted_at) prefsChanged(); viewCalendario(); };
   const toggle = async (m) => {
     const now = eff(d, m), want = !now;
     if (want === full) must(await sb.from('availability').delete().match({ period_id: p.id, doctor: S.code, day: d, module: m }));
     else must(await sb.from('availability').upsert({ period_id: p.id, doctor: S.code, day: d, module: m, available: want }));
+    if (pref.submitted_at) prefsChanged();
     viewCalendario();
   };
   // Calendario mensual (semanas de lunes a domingo)
@@ -399,7 +427,7 @@ async function viewCalendario() {
       h('div', { class: 'stats' }, h('div', {}, h('b', {}, th), 'h máx. posibles'), h('div', {}, h('b', {}, tn), 'días con noche'), h('div', { class: tr ? 'bad' : '' }, h('b', {}, tr), 'a revisar')),
       h('div', { class: 'row' }, h('span', { class: 'note' }, pref.submitted_at ? 'Enviada el ' + new Date(pref.submitted_at).toLocaleString('es-ES') : 'Aún no enviada'),
         h('button', { class: 'btn', type: 'button', onclick: async () => {
-          must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); toast('Disponibilidad enviada a RGV'); viewCalendario(); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV')))));
+          must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); prefsChanged(true); toast('Disponibilidad enviada a RGV'); viewCalendario(); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV')))));
 }
 
 async function viewCuadrante() {
