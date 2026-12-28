@@ -544,7 +544,8 @@ async function viewPanel() {
           mail ? h('a', { class: 'btn sec', href: 'mailto:' + mail + '?subject=' + encodeURIComponent('Preferencias ' + p.name), style: 'display:inline-flex;align-items:center;text-decoration:none' }, `Escribir a ${pend.length} sin respuesta`) : null),
         h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Profesional', 'Estado', 'Horas', 'Noches máx.', 'Modo'].map((t) => h('th', {}, t)))),
           h('tbody', {}, docs.map((d) => { const x = pf[d.code], ok = x && x.submitted_at;
-            return h('tr', {}, h('td', {}, h('b', {}, nm(d.code)), d.is_senior ? ' · sénior' : ''), h('td', {}, h('span', { class: 'badge ' + (ok ? 'ok' : '') }, ok ? 'Recibida' : 'Sin respuesta')),
+            return h('tr', {}, h('td', {}, h('b', {}, nm(d.code)), d.is_senior ? ' · sénior' : ''), h('td', {}, h('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, h('span', { class: 'badge ' + (ok ? 'ok' : '') }, ok ? 'Recibida' : 'Sin respuesta'),
+                x ? h('button', { class: 'btn sec small', type: 'button', 'aria-label': 'Ver lo que ha marcado ' + nm(d.code), onclick: () => showPrefs(p, d, x) }, 'Ver') : null)),
               h('td', {}, x && x.hours_max != null ? `${x.hours_min ?? 0}–${x.hours_max} h` : '—'), h('td', {}, x && x.max_nights != null ? x.max_nights : '—'),
               h('td', {}, x ? (x.mode === 'todos' ? 'Todos los marcados' : x.full_availability ? 'Disponibilidad completa' : 'Elige') : '—')); }))))),
       h('div', {},
@@ -652,6 +653,37 @@ async function viewRevision() {
             h('td', { class: 'note' }, a ? [a.comment, new Date(a.updated_at).toLocaleString('es-ES')].filter(Boolean).join(' · ') : '')); })))));
     })() : null,
     h('div', { class: 'card' }, h('h2', {}, 'Programación de módulos'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: módulo sin cubrir. Pulsa una casilla para proponerlo a otro profesional.'), h('div', { class: 'scroll' }, grid))]);
+}
+
+// ---------- Lo que ha marcado un profesional (solo lectura, RGV) ----------
+async function showPrefs(p, d, x) {
+  const av = must(await sb.from('availability').select('day,module,available').eq('period_id', p.id).eq('doctor', d.code));
+  const A = {}; av.forEach((a) => (A[a.day + '|' + a.module] = a.available));
+  const full = !!x.full_availability, can = (day, m) => { const v = A[day + '|' + m]; return v != null ? v : full; };
+  const days = daysOf(p), yn = (v) => (v === false ? 'No' : v == null ? '—' : 'Sí');
+  const onDays = days.filter((day) => S.mods.some((m) => can(day, m.code))), nMods = days.reduce((t, day) => t + S.mods.filter((m) => can(day, m.code)).length, 0);
+  const nNights = days.filter((day) => ['N1', 'N2'].some((m) => can(day, m))).length;
+  const facts = [['Cómo quiere que se use', x.mode === 'todos' ? 'Asignarle todos los que marca' : 'Le vale cualquiera de los que marca'],
+    ['Disponibilidad completa', full ? 'Sí (solo marca lo que no puede)' : 'No (solo cuenta lo que marca)'],
+    ['Horas', `${x.hours_min ?? '—'} – ${x.hours_max ?? '—'} h`], ['Noches como máximo', x.max_nights ?? '—'], ['2 noches seguidas', yn(x.accept_2nights)],
+    ['Fines de semana como máximo', x.max_weekends ?? '—'], ['Doblar mañana + tarde', yn(x.accept_mt)], ['Doblar tarde + noche', yn(x.accept_tn)],
+    ['Horas seguidas como máximo', x.max_continuous ?? '—'], ['Tarde a las 22 h y mañana a las 08 h', yn(x.accept_tm)]];
+  const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+  dlg.classList.add('wide');
+  dlg.replaceChildren(...[
+    h('div', { class: 'row between' }, h('div', {}, h('h2', { style: 'margin:0' }, `${nm(d.code)} · ${p.name}`),
+      h('p', { class: 'sub', style: 'margin:2px 0 0' }, x.submitted_at ? 'Recibida el ' + new Date(x.submitted_at).toLocaleString('es-ES', { dateStyle: 'long', timeStyle: 'short' }) : 'Aún no la ha enviado (borrador)')),
+      h('button', { class: 'btn sec', type: 'button', onclick: () => { dlg.close(); dlg.classList.remove('wide'); } }, 'Cerrar')),
+    h('div', { class: 'pfacts' }, facts.map(([k, v]) => h('div', {}, h('span', {}, k), h('b', {}, String(v))))),
+    x.notes ? h('p', { class: 'note' }, 'Observaciones: «' + x.notes + '»') : null,
+    h('p', { class: 'note' }, `${onDays.length} días con disponibilidad · ${nMods} módulos marcados · ${nNights} días con noche`),
+    h('div', { class: 'scroll pgrid-wrap' }, h('table', { class: 'pgrid' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Día'), S.mods.map((m) => h('th', { scope: 'col', class: 'h' + m.block }, m.code)))),
+      h('tbody', {}, days.map((day) => h('tr', { class: D(day).getDay() % 6 === 0 ? 'we' : '' }, h('th', { scope: 'row' }, fmt(day)),
+        S.mods.map((m) => { const on = can(day, m.code); return h('td', { class: on ? 'on ' + m.block : '', 'aria-label': `${fmt(day)} ${m.code}: ${on ? 'disponible' : 'no disponible'}` }, on ? '✓' : ''); })))))),
+    h('div', { class: 'elegend', style: 'margin-top:8px' }, h('span', {}, h('i', { class: 'm' }), 'Mañana'), h('span', {}, h('i', { class: 't' }), 'Tarde'), h('span', {}, h('i', { class: 'n' }), 'Noche'), h('span', {}, 'Color y ✓: disponible · vacío: no disponible'))].filter(Boolean));
+  dlg.onclose = () => dlg.classList.remove('wide');
+  dlg.showModal();
 }
 
 // ---------- Evaluación de una propuesta (solo RGV) ----------

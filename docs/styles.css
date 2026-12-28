@@ -143,3 +143,16 @@ dialog::backdrop{background:rgba(19,33,44,.4)}
 .scells.marks{font-size:9px;color:var(--muted)}
 .checks{margin:0;padding-left:18px;font-size:13px;line-height:1.45}.checks li{padding:4px 0}
 .decide{border:1.5px dashed var(--pend)}.radio{display:flex;gap:10px;align-items:flex-start;font-size:13px;line-height:1.4;padding:6px 0;cursor:pointer}.radio input{margin-top:3px;accent-color:var(--teal)}
+/* Preferencias de un profesional (RGV, solo lectura) */
+dialog.wide{max-width:min(820px,96vw);width:100%}
+.btn.small{min-height:32px;padding:0 10px;font-size:13px}
+.pfacts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px 18px;margin:14px 0 10px;font-size:13px}
+.pfacts div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--soft);padding:4px 0}.pfacts span{color:var(--muted)}
+.pgrid-wrap{max-height:52vh;overflow:auto;border:1px solid var(--line);border-radius:6px}
+.pgrid{font-size:12px;text-align:center;min-width:560px}
+.pgrid thead th{position:sticky;top:0;background:#F7F8F9;text-align:center;z-index:1}.pgrid thead th.hM{box-shadow:inset 0 -3px var(--M)}.pgrid thead th.hT{box-shadow:inset 0 -3px var(--T)}.pgrid thead th.hN{box-shadow:inset 0 -3px var(--N)}
+.pgrid tbody th{text-align:left;font-size:12px;color:var(--ink);font-weight:600;padding:4px 8px;white-space:nowrap}
+.pgrid td{padding:4px 2px;border-left:1px solid var(--soft);font-weight:700}
+.pgrid tr.we th{background:#F7F8F9}
+.pgrid td.on.M{background:var(--M);color:#2E2100}.pgrid td.on.T{background:var(--T);color:#fff}.pgrid td.on.N{background:var(--N);color:#fff}
+.pgrid tbody th{width:96px}.elegend .m{width:10px;height:10px;background:var(--M)}.elegend .t{width:10px;height:10px;background:var(--T)}.elegend .n{width:10px;height:10px;background:var(--N)}
