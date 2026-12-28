@@ -109,6 +109,10 @@ def solve(run):
                 ex2 = m.NewIntVar(0, 400, ''); m.Add(ex2 >= h - p['hours_max'] - 20); pen.append((150, ex2))
         if p['hours_min'] is not None:
             sh = m.NewIntVar(0, 400, ''); m.Add(sh >= p['hours_min'] - h); pen.append((40, sh))
+            # Equidad: si no hay horas para todos, quedarse muy lejos del mínimo cuesta cada vez más,
+            # así el recorte se reparte entre todos en lugar de caer sobre unos pocos
+            for frac, w in ((0.10, 40), (0.25, 80), (0.40, 160)):
+                e = m.NewIntVar(0, 400, ''); m.Add(e >= p['hours_min'] - h - int(p['hours_min'] * frac)); pen.append((w, e))
         if p['mode'] == 'todos':
             for d in days:
                 for k in mods:
