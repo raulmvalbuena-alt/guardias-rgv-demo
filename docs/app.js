@@ -655,6 +655,8 @@ async function viewRevision() {
     h('div', { class: 'row', style: 'margin-bottom:16px' },
       h('select', { 'aria-label': 'Propuesta', onchange: (e) => { S.runId = +e.target.value; viewRevision(); } }, runs.map((r) => h('option', { value: r.id, selected: r.id === run.id }, `${r.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} (#${r.id}, ${r.status})`))),
       h('button', { class: 'btn sec', type: 'button', onclick: exportXlsx }, 'Exportar a Excel'),
+      h('button', { class: 'btn sec', type: 'button', onclick: () => exportMatriz(p, run, asg) }, 'Exportar matriz RGV'),
+      h('button', { class: 'link dark', type: 'button', onclick: () => exportMatriz(p, run, asg, true) }, 'Cambiar plantilla de la matriz'),
       h('button', { class: 'btn', type: 'button', disabled: pend > 0 || run.status === 'publicado' || runs.some((r) => r.status === 'publicado'), onclick: publish }, run.status === 'publicado' ? 'Confirmada' : runs.some((r) => r.status === 'publicado') ? 'Ya hay otra confirmada' : pend ? `Confirmar programación (${pend} por revisar)` : 'Aprobar y publicar')),
     h('nav', { class: 'subtabs', 'aria-label': 'Vistas de la programación' }, [['cuadrante', 'Cuadrante'], ['evaluacion', 'Evaluación']].map(([k, t]) =>
       h('button', { type: 'button', 'aria-current': (S.revView || 'cuadrante') === k ? 'page' : null, onclick: () => { S.revView = k; viewRevision(); } }, t))),
@@ -681,6 +683,49 @@ async function viewRevision() {
             h('td', { class: 'note' }, a ? [a.comment, new Date(a.updated_at).toLocaleString('es-ES')].filter(Boolean).join(' · ') : '')); })))));
     })() : null,
     h('div', { class: 'card' }, h('h2', {}, 'Programación de módulos'), h('p', { class: 'note' }, 'Subrayado: sénior de referencia del bloque. Rojo: módulo sin cubrir. Pulsa una casilla para proponerlo a otro profesional.'), h('div', { class: 'scroll' }, grid))]);
+}
+
+// ---------- Matriz de programación de RGV (formato de salida de RGV) ----------
+// La plantilla de RGV se sube una vez a un almacén privado (solo RGV) y se rellena en el navegador.
+async function pickTemplate(again) {
+  return new Promise((resolve) => {
+    const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+    const inp = h('input', { type: 'file', id: 'tplfile', accept: '.xlsx' }), msg = h('p', { class: 'note', role: 'alert' });
+    const go = async () => {
+      const f = inp.files[0]; if (!f) return (msg.textContent = 'Elige el archivo de la matriz.');
+      try {
+        const clean = RGVMatriz.cleanTemplate(new Uint8Array(await f.arrayBuffer()));
+        const { error } = await sb.storage.from('plantillas').upload('matriz.xlsx', new Blob([clean], { type: XLSX_MIME }), { upsert: true, contentType: XLSX_MIME });
+        if (error) throw error;
+        dlg.close(); toast('Plantilla guardada'); resolve(clean);
+      } catch (e) { msg.textContent = e.message || 'No se pudo guardar la plantilla.'; }
+    };
+    dlg.replaceChildren(h('h2', {}, again ? 'Cambiar la plantilla de la matriz' : 'Sube la plantilla de la matriz de RGV'),
+      h('p', { class: 'note' }, 'Solo hace falta una vez. Se guarda en un almacén privado al que solo accede la coordinación de RGV. Las columnas de inicio, fin y área se quedan con sus valores, sin depender del libro de turnos.'),
+      h('div', { class: 'field' }, h('label', { for: 'tplfile' }, 'Archivo de la matriz (.xlsx)'), inp), msg,
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: go }, 'Guardar plantilla'),
+        h('button', { class: 'btn sec', type: 'button', onclick: () => { dlg.close(); resolve(null); } }, 'Cancelar')));
+    dlg.showModal();
+  });
+}
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+async function exportMatriz(p, run, asg, again) {
+  let tpl = null;
+  if (!again) { const { data } = await sb.storage.from('plantillas').download('matriz.xlsx'); if (data) tpl = new Uint8Array(await data.arrayBuffer()); }
+  if (!tpl) tpl = await pickTemplate(again); if (!tpl) return;
+  const assignments = asg.map((a) => ({ day: a.day, module: a.module, name: a.doctor ? nm(a.doctor) : null }));
+  const months = [...new Set(daysOf(p).map((d) => d.slice(0, 7)))];
+  const MESL = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+  let issues = 0;
+  for (const ym of months) {
+    const [y, m] = ym.split('-').map(Number);
+    let r; try { r = RGVMatriz.fillMatrix(tpl, { year: y, month: m, assignments }); } catch (e) { return toast('La plantilla guardada no es válida: súbela de nuevo'), exportMatriz(p, run, asg, true); }
+    issues += r.problems.length;
+    const url = URL.createObjectURL(new Blob([r.xlsx], { type: XLSX_MIME }));
+    const a = h('a', { href: url, download: `Programacion ${MESL[m - 1]} ${y} - matriz RGV${run.status === 'publicado' ? '' : ' (borrador)'}.xlsx` });
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  toast(issues ? `Matriz descargada; ${issues} módulo(s) no encajaron en la plantilla` : months.length > 1 ? `Descargadas ${months.length} matrices (una por mes)` : 'Matriz descargada');
 }
 
 // ---------- Lo que ha marcado un profesional (solo lectura, RGV) ----------
