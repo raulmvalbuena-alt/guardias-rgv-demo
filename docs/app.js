@@ -64,7 +64,7 @@ async function boot() {
   S.role = rgv.data ? 'rgv' : code.data ? 'medico' : null; S.code = code.data;
   document.getElementById('who').textContent = S.email + (S.code ? ' · ' + S.code : '') + (S.role === 'rgv' ? ' · RGV' : '');
   document.getElementById('logout').hidden = false;
-  if (!S.role) { show(h('div', { class: 'card login' }, h('h1', {}, 'Sin acceso'), h('p', { class: 'sub' }, 'Tu correo no está dado de alta en la demo. Pide a RGV que lo añada.'))); return; }
+  if (!S.role) { show(h('div', { class: 'card login' }, h('h1', {}, 'Sin acceso'), h('p', { class: 'sub' }, 'Tu correo no tiene acceso a la app. Pide a RGV que te dé acceso.'))); return; }
   // Nombres de los profesionales (RGV ve todos; cada profesional, el suyo). Se muestran en lugar del código.
   S.names = Object.fromEntries(must(await sb.from('doctors').select('code,display_name')).map((d) => [d.code, d.display_name && d.display_name !== d.code ? d.display_name : d.code]));
   if (S.code) document.getElementById('who').textContent = S.email + ' · ' + nm(S.code);
@@ -641,12 +641,20 @@ async function viewRevision() {
     must(await sb.from('periods').update({ status: 'publicado' }).eq('id', p.id));
     S.periods = must(await sb.from('periods').select('*').order('start_date')); toast('Programación confirmada: cada profesional ya ve sus módulos'); viewRevision();
   };
-  const exportXlsx = () => {
+  const exportXlsx = async () => {
     const name = Object.fromEntries(docs.map((d) => [d.code, d.display_name]));
-    const aoa = [['Fecha', 'Día', ...S.mods.map((m) => `${m.code} ${m.label}`)], ...days.map((d) => [d, DOWL[D(d).getDay()], ...S.mods.map((m) => { const a = g[d + '|' + m.code]; return a && a.doctor ? name[a.doctor] || a.doctor : 'VACANTE'; })])];
-    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Programación');
+    // Cabecera con el logo de RGV (filas 1–3) y la tabla debajo
+    const head = [['', '', `Programación de módulos · ${p.name}`], ['', '', `${run.scenario === 'cobertura' ? 'Cobertura completa' : 'Sin superar máximos'} · ${run.status === 'publicado' ? 'Confirmada' : 'Propuesta sin confirmar'} · exportado el ${new Date().toLocaleDateString('es-ES')}`], []];
+    const aoa = [...head, ['Fecha', 'Día', ...S.mods.map((m) => `${m.code} ${m.label}`)], ...days.map((d) => [d, DOWL[D(d).getDay()], ...S.mods.map((m) => { const a = g[d + '|' + m.code]; return a && a.doctor ? name[a.doctor] || a.doctor : 'VACANTE'; })])];
+    const ws1 = XLSX.utils.aoa_to_sheet(aoa);
+    ws1['!rows'] = [{ hpx: 26 }, { hpx: 20 }, { hpx: 14 }];
+    ws1['!cols'] = [{ wch: 12 }, { wch: 11 }, ...S.mods.map(() => ({ wch: 15 }))];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws1, 'Programación');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(asg.filter((a) => a.doctor).sort((a, b) => (a.day + mod[a.module].sort).localeCompare(b.day + mod[b.module].sort)).map((a) => ({ Fecha: a.day, Módulo: a.module, Profesional: name[a.doctor] || a.doctor, Inicio: mod[a.module].start_hour + ':00', Horas: mod[a.module].hours, Referente: a.senior_ref ? 'Sí' : '' }))), 'Asignaciones');
-    XLSX.writeFile(wb, `Cuadrante ${p.name} - ${run.scenario}.xlsx`);
+    let out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    try { out = RGVMatriz.addLogo(new Uint8Array(out), new Uint8Array(await (await fetch('brand/logo-rgv-salud-excel.png')).arrayBuffer()), { sheet: 1, width: 160, height: 56 }); } catch (e) { /* sin logo si falla */ }
+    const url = URL.createObjectURL(new Blob([out], { type: XLSX_MIME })), link = h('a', { href: url, download: `Cuadrante ${p.name} - ${run.scenario}.xlsx` });
+    document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
   const over = Object.entries(hours).filter(([c, hh]) => pf[c] && pf[c].hours_max != null && hh > pf[c].hours_max).sort((a, b) => (b[1] - pf[b[0]].hours_max) - (a[1] - pf[a[0]].hours_max));
   showIf('revision', 
@@ -914,7 +922,7 @@ async function viewMedicos() {
   const when = (t) => t ? 'Último acceso: ' + new Date(t).toLocaleDateString('es-ES') : 'Aún no ha entrado';
   showIf('medicos', 
     h('div', { class: 'row between' }, h('div', {}, h('h1', {}, 'Profesionales colaboradores'),
-      h('p', { class: 'sub' }, 'Solo pueden entrar en la app los profesionales a los que des acceso. En la demo, usa correos de prueba.')),
+      h('p', { class: 'sub' }, 'Solo pueden entrar en la app los profesionales a los que des acceso.')),
       h('div', { class: 'row' }, h('button', { class: 'btn sec', type: 'button', onclick: addDoc }, 'Añadir profesional'),
         pendientes.length ? h('button', { class: 'btn', type: 'button', onclick: async () => {
           for (const d of pendientes) { try { await fx({ action: 'grant', code: d.code }); } catch (e) { toast(d.code + ': ' + e.message); } }

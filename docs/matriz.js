@@ -82,5 +82,29 @@ function cleanTemplate(bytes) {
   return zipSync(files, { level: 6 });
 }
 
-window.RGVMatriz = { fillMatrix, cleanTemplate };
+// Añade el logo de RGV (PNG) a una hoja de un .xlsx ya generado, anclado en la esquina superior izquierda
+function addLogo(bytes, png, { sheet = 1, width = 160, height = 56 } = {}) {
+  const files = unzipSync(bytes), EMU = 9525, sp = `xl/worksheets/sheet${sheet}.xml`, rp = `xl/worksheets/_rels/sheet${sheet}.xml.rels`;
+  if (!files[sp]) return bytes;
+  files['xl/media/logo-rgv.png'] = png;
+  files['xl/drawings/drawingLogo.xml'] = strToU8(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>57150</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>38100</xdr:rowOff></xdr:from><xdr:ext cx="${width * EMU}" cy="${height * EMU}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Logo RGV Salud" descr="RGV Salud"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rIdImg"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width * EMU}" cy="${height * EMU}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>`);
+  files['xl/drawings/_rels/drawingLogo.xml.rels'] = strToU8('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/logo-rgv.png"/></Relationships>');
+  const rel = '<Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawingLogo.xml"/>';
+  files[rp] = strToU8(files[rp] ? strFromU8(files[rp]).replace('</Relationships>', rel + '</Relationships>')
+    : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + rel + '</Relationships>');
+  let sh = strFromU8(files[sp]);
+  if (!/xmlns:r=/.test(sh)) sh = sh.replace('<worksheet ', '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ');
+  // <drawing> va después de pageMargins/pageSetup/headerFooter y antes de legacyDrawing/tableParts/extLst
+  const m = sh.match(/<(legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)[\s>\/]/);
+  sh = m ? sh.replace(m[0], '<drawing r:id="rIdLogo"/>' + m[0]) : sh.replace('</worksheet>', '<drawing r:id="rIdLogo"/></worksheet>');
+  files[sp] = strToU8(sh);
+  let ct = strFromU8(files['[Content_Types].xml']);
+  if (!/Extension="png"/i.test(ct)) ct = ct.replace('<Override', '<Default Extension="png" ContentType="image/png"/><Override');
+  ct = ct.replace('</Types>', '<Override PartName="/xl/drawings/drawingLogo.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>');
+  files['[Content_Types].xml'] = strToU8(ct);
+  return zipSync(files, { level: 6 });
+}
+
+window.RGVMatriz = { fillMatrix, cleanTemplate, addLogo };
 })();
