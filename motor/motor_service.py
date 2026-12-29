@@ -113,6 +113,13 @@ def solve(run):
                     m.Add(blk(c, d, 'T') - blk(c, d, 'N') + X(c, nx, 'M1') + X(c, nx, 'M2') <= 1)
                 if i + 2 < len(days):
                     m.Add(blk(c, d, 'N') + blk(c, nx, 'N') + blk(c, days[i + 2], 'N') <= 2)
+        # Doblajes que el profesional prefiere: cada día con mañana + tarde (o tarde + noche) resta coste.
+        # Pesa menos que cubrir un módulo (500+) o que las horas de los preferentes: decide cómo se reparten sus horas, no cuántas.
+        for want, b1, b2 in ((p.get('prefer_mt'), 'M', 'T'), (p.get('prefer_tn'), 'T', 'N')):
+            if want:
+                for d in days:
+                    if any((c, d, k) in x for k in mods if mods[k]['block'] == b1) and any((c, d, k) in x for k in mods if mods[k]['block'] == b2):
+                        dbl = m.NewBoolVar(''); m.Add(dbl <= blk(c, d, b1)); m.Add(dbl <= blk(c, d, b2)); pen.append((-80, dbl))
         if p['max_nights'] is not None:
             m.Add(sum(blk(c, d, 'N') for d in days) <= p['max_nights'])
         # Las horas cuentan en el mes del periodo; los días que se alargan al mes siguiente van al siguiente

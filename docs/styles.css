@@ -266,3 +266,15 @@ body.auth-mode main{max-width:none;padding:0;margin:0}
 
 input.prio{width:20px;height:20px;accent-color:var(--rgv-teal,#53C0B7);cursor:pointer}
 td.center{text-align:center}
+
+.tri{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line,#E1E7EA)}
+.tri .tri-l{display:block;font-weight:600}
+.tri .warntx{grid-column:1/-1}
+.tri .warntx:empty{display:none}
+.trisel{display:inline-flex;border:1px solid #C9D3D9;border-radius:10px;overflow:hidden;background:#fff}
+.trisel button{font:inherit;font-size:14px;padding:8px 12px;border:0;background:transparent;color:#3B4A55;cursor:pointer;min-height:40px}
+.trisel button+button{border-left:1px solid #C9D3D9}
+.trisel button[aria-checked="true"]{background:#173754;color:#fff;font-weight:600}
+.trisel button:last-child[aria-checked="true"]{background:#087979}
+.trisel button:focus-visible{outline:3px solid #53C0B7;outline-offset:-3px}
+@media (max-width:520px){.tri{grid-template-columns:1fr}.trisel{width:100%}.trisel button{flex:1;padding:8px 6px}}

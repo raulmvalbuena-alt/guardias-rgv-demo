@@ -409,7 +409,7 @@ async function loadMine(p) {
   const pref = must(await sb.from('prefs').select('*').eq('period_id', p.id).eq('doctor', S.code).maybeSingle());
   const av = must(await sb.from('availability').select('day,module,available').eq('period_id', p.id).eq('doctor', S.code));
   const map = {}; av.forEach((a) => (map[a.day + '|' + a.module] = a.available));
-  return { pref: pref || { period_id: p.id, doctor: S.code, full_availability: false, mode: 'elegir', accept_2nights: false, accept_mt: true, accept_tn: true, max_continuous: 17, accept_tm: false }, map };
+  return { pref: pref || { period_id: p.id, doctor: S.code, full_availability: false, mode: 'elegir', accept_2nights: false, accept_mt: true, accept_tn: true, prefer_mt: false, prefer_tn: false, max_continuous: 17, accept_tm: false }, map };
 }
 
 async function viewDatos() {
@@ -420,7 +420,23 @@ async function viewDatos() {
     h('select', { id }, opts.map(([v, t]) => h('option', { value: v, selected: String(val) === String(v) }, t))), help ? h('span', { class: 'note' }, help) : null);
   const nums = (a, b, st, u) => [['', '—'], ...RANGE(a, b, st).map((n) => [n, n + (u || '')])];
   const tog = (key, label) => { const b = h('button', { type: 'button', class: 'pill', 'aria-pressed': String(!!pref[key]), 'aria-label': label, onclick: () => { pref[key] = !pref[key]; b.setAttribute('aria-pressed', String(pref[key])); b.textContent = pref[key] ? 'Sí' : 'No'; } }, pref[key] ? 'Sí' : 'No'); return h('div', { class: 'toggle' }, h('span', {}, label), b); };
-  const form = h('form', { onsubmit: async (e) => {
+  // Doblajes: No · Acepto · Lo prefiero (con «Lo prefiero» el motor busca días completos para ti)
+  const need = { mt: 14, tn: 16 };
+  const tri = (k, label, sub) => {
+    const A = 'accept_' + k, P = 'prefer_' + k, val = () => (!pref[A] ? 'no' : pref[P] ? 'pref' : 'si');
+    const warn = h('span', { class: 'note warntx', role: 'status' });
+    const btns = [['no', 'No'], ['si', 'Acepto'], ['pref', 'Lo prefiero']].map(([v, t]) => h('button', { type: 'button', role: 'radio', 'aria-checked': String(val() === v),
+      onclick: () => { pref[A] = v !== 'no'; pref[P] = v === 'pref'; paint(); } }, t));
+    const paint = () => { btns.forEach((b, i) => b.setAttribute('aria-checked', String(['no', 'si', 'pref'][i] === val())));
+      const cont = +(form && form.querySelector('#cont') ? form.querySelector('#cont').value : pref.max_continuous || 17);
+      warn.textContent = pref[A] && cont < need[k] ? `Con un máximo de ${cont} h seguidas no se te puede proponer este doblaje: sube el máximo a ${k === 'mt' ? '14' : '16 o 17'} h.` : ''; };
+    S.triPaint = (S.triPaint || []).concat(paint);
+    return h('div', { class: 'tri' }, h('div', {}, h('span', { class: 'tri-l' }, label), h('span', { class: 'note' }, sub)),
+      h('div', { class: 'trisel', role: 'radiogroup', 'aria-label': label }, ...btns), warn);
+  };
+  S.triPaint = [];
+  let form;
+  form = h('form', { onsubmit: async (e) => {
     e.preventDefault(); const v = (id) => form.querySelector('#' + id).value;
     Object.assign(pref, { full_availability: v('full') === 'true', mode: v('mode'), hours_min: v('hmin') || null, hours_max: v('hmax') || null, max_nights: v('nmax') === '' ? null : +v('nmax'), max_weekends: v('wmax') === '' ? null : +v('wmax'), max_continuous: +v('cont'), notes: form.querySelector('#notes').value || null, updated_at: new Date().toISOString() });
     must(await sb.from('prefs').upsert(pref)); if (pref.submitted_at) prefsChanged(); toast('Datos guardados'); S.tab = 'calendario'; boot();
@@ -434,11 +450,15 @@ async function viewDatos() {
         sel('nmax', 'Máximo de noches', pref.max_nights ?? '', nums(0, 15, 1)),
         sel('wmax', 'Máximo de fines de semana con actividad', pref.max_weekends ?? '', nums(0, 4, 1))),
       h('div', { class: 'card' }, h('h2', {}, '¿Qué aceptas?'),
-        tog('accept_2nights', '2 noches seguidas (lo aprueba RGV)'), tog('accept_mt', 'Doblar mañana + tarde (11–14 h)'),
-        tog('accept_tn', 'Doblar tarde + noche (16–17 h)'), tog('accept_tm', 'Tarde y mañana del día siguiente'),
+        tri('mt', 'Doblar mañana + tarde', 'Jornada de 11 a 14 h el mismo día'),
+        tri('tn', 'Doblar tarde + noche', 'Jornada de 16 a 17 h, hasta las 08 del día siguiente'),
+        h('p', { class: 'note' }, 'Con «Lo prefiero» te proponemos días completos siempre que se pueda, en vez de módulos sueltos en más días.'),
+        tog('accept_2nights', '2 noches seguidas (lo aprueba RGV)'), tog('accept_tm', 'Tarde y mañana del día siguiente'),
         sel('cont', 'Máximo de horas seguidas que aceptas', pref.max_continuous, [7, 8, 10, 11, 12, 14, 16, 17].map((n) => [n, n + ' h'])),
         h('div', { class: 'field' }, h('label', { for: 'notes' }, 'Observaciones (opcional)'), h('textarea', { id: 'notes', rows: 3 }, pref.notes || '')))),
     h('button', { class: 'btn', type: 'submit' }, 'Guardar y pasar a mi disponibilidad'));
+  form.querySelector('#cont').addEventListener('change', () => S.triPaint.forEach((f) => f()));
+  S.triPaint.forEach((f) => f());
   showIf('datos', h('h1', {}, 'Mis preferencias del mes'), h('p', { class: 'sub' }, `${p.name} · ${fmt(p.start_date)} a ${fmt(p.end_date)} · nos ayuda recibirla antes del ${fmt(p.deadline)}`), form);
 }
 
@@ -878,7 +898,7 @@ async function showPrefs(p, d, x) {
   const facts = [['Cómo quiere que se use', x.mode === 'todos' ? 'Asignarle todos los que marca' : 'Le vale cualquiera de los que marca'],
     ['Disponibilidad completa', full ? 'Sí (solo marca lo que no puede)' : 'No (solo cuenta lo que marca)'],
     ['Horas', `${x.hours_min ?? '—'} – ${x.hours_max ?? '—'} h`], ['Noches como máximo', x.max_nights ?? '—'], ['2 noches seguidas', yn(x.accept_2nights)],
-    ['Fines de semana como máximo', x.max_weekends ?? '—'], ['Doblar mañana + tarde', yn(x.accept_mt)], ['Doblar tarde + noche', yn(x.accept_tn)],
+    ['Fines de semana como máximo', x.max_weekends ?? '—'], ['Doblar mañana + tarde', x.prefer_mt ? 'Lo prefiere' : yn(x.accept_mt)], ['Doblar tarde + noche', x.prefer_tn ? 'Lo prefiere' : yn(x.accept_tn)],
     ['Horas seguidas como máximo', x.max_continuous ?? '—'], ['Tarde a las 22 h y mañana a las 08 h', yn(x.accept_tm)]];
   const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
   dlg.classList.add('wide');
@@ -920,7 +940,10 @@ async function evalView(p, run, asg, docs, prefs) {
   const rows = codes.map((c) => { const L = by[c] || [], x = pf[c];
     const hh = L.filter((a) => a.day.slice(0, 7) === month).reduce((t, a) => t + mod[a.module].hours, 0);
     return { c, h: hh, mn: x.hours_min, mx: x.hours_max, n: L.filter((a) => mod[a.module].block === 'N').length, nmax: x.max_nights,
-      we: new Set(L.filter((a) => isWe(a.day)).map((a) => weKey(a.day))).size, wemax: x.max_weekends, todos: x.mode === 'todos', cap: cap(c) }; });
+      we: new Set(L.filter((a) => isWe(a.day)).map((a) => weKey(a.day))).size, wemax: x.max_weekends, todos: x.mode === 'todos', cap: cap(c),
+      dbl: (() => { const byDay = {}; L.forEach((a) => (byDay[a.day] = (byDay[a.day] || '') + mod[a.module].block));
+        const v = Object.values(byDay); return { mt: v.filter((b) => b.includes('M') && b.includes('T')).length, tn: v.filter((b) => b.includes('T') && b.includes('N')).length }; })(),
+      pmt: !!x.prefer_mt, ptn: !!x.prefer_tn }; });
   const vac = asg.filter((a) => !a.doctor).sort((a, b) => (a.day + mod[a.module].sort).localeCompare(b.day + mod[b.module].sort));
   const vacH = vac.reduce((t, a) => t + mod[a.module].hours, 0);
   const R = Object.fromEntries(rows.map((r) => [r.c, r]));
@@ -973,7 +996,8 @@ async function evalView(p, run, asg, docs, prefs) {
         h('div', { class: 'scroll' }, h('table', { class: 'evt' },
           h('thead', {}, h('tr', {}, ['Profesional', 'Horas', `Sobre 0–${SC} h`, 'Del mínimo', 'Noches', 'Fines sem.', 'Observación'].map((t, i) => h('th', { scope: 'col', class: [1, 3, 4, 5].includes(i) ? 'num' : '' }, t)))),
           h('tbody', {}, rows.map((r) => h('tr', {},
-            h('th', { scope: 'row' }, h('div', {}, nm(r.c)), h('div', { class: 'note' }, (PRIO.has(r.c) ? 'preferente · ' : '') + (dk[r.c].is_senior ? 'sénior · ' : '') + (r.todos ? 'quiere todos' : 'le vale cualquiera'))),
+            h('th', { scope: 'row' }, h('div', {}, nm(r.c)), h('div', { class: 'note' }, (PRIO.has(r.c) ? 'preferente · ' : '') + (dk[r.c].is_senior ? 'sénior · ' : '') + (r.todos ? 'quiere todos' : 'le vale cualquiera')),
+              r.pmt || r.ptn ? h('div', { class: 'note' }, 'prefiere doblar: ' + [r.pmt ? `M+T ${r.dbl.mt} días` : null, r.ptn ? `T+N ${r.dbl.tn} días` : null].filter(Boolean).join(' · ')) : null),
             h('td', { class: 'num' }, h('b', {}, r.h + ' h'), h('div', { class: 'note' }, `${r.mn ?? '—'}–${r.mx ?? '—'} h`)),
             h('td', {}, h('div', { class: 'hbar' },
               r.mn != null ? h('i', { class: 'band', style: `left:${r.mn / SC * 100}%;width:${(Math.min(r.mx ?? SC, SC) - r.mn) / SC * 100}%` }) : null,
