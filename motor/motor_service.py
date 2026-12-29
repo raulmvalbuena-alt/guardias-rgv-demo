@@ -28,8 +28,22 @@ def api(method, path, body=None, prefer=None):
         return json.loads(txt) if txt else None
 
 
+PAGE = 1000  # la API de la base de datos devuelve como mucho 1000 filas por petición: se lee por páginas
+
+
 def get(table, **q):
-    return api('GET', table + '?' + urllib.parse.urlencode(dict(q, select=q.get('select', '*'))))
+    # Siempre por páginas y en orden fijo: sin esto, una tabla grande (la disponibilidad de un mes) llegaría cortada
+    q = dict(q, select=q.get('select', '*'))
+    q.setdefault('order', ORDER.get(table, 'id'))
+    out = []
+    while True:
+        page = api('GET', table + '?' + urllib.parse.urlencode(dict(q, limit=PAGE, offset=len(out)))) or []
+        out += page
+        if len(page) < PAGE:
+            return out
+
+
+ORDER = {'modules': 'sort', 'doctors': 'code', 'prefs': 'doctor', 'availability': 'doctor,day,module', 'period_priority': 'doctor', 'periods': 'id', 'runs': 'id'}
 
 
 PAIRS_OK = {('M1', 'T1'), ('M2', 'T2A'), ('M2', 'T2B'), ('M3', 'T2A'), ('M3', 'T2B'), ('M4', 'T2C')}
