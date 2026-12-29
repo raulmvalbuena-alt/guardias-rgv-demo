@@ -61,6 +61,7 @@ async function boot() {
   // La coordinación RGV está obligada a tenerla: si aún no la ha configurado, primero eso
   if ((await sb.rpc('rgv_status')).data === 'rgv_sin_2fa') return renderMfaEnroll(true, () => boot());
   const [rgv, code] = await Promise.all([sb.rpc('is_rgv'), sb.rpc('my_code')]);
+  leaveAuth();
   S.role = rgv.data ? 'rgv' : code.data ? 'medico' : null; S.code = code.data;
   document.getElementById('who').textContent = S.email + (S.code ? ' · ' + S.code : '') + (S.role === 'rgv' ? ' · RGV' : '');
   document.getElementById('logout').hidden = false;
@@ -79,7 +80,7 @@ async function boot() {
 }
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
 // Al volver a la app (p. ej. desde la app de autenticación) Supabase avisa de nuevo: no hay que reiniciar una configuración en curso
-sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role && !S.enrolling) boot(); });
+sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_IN' && !S.role && !S.enrolling && !S.entering) boot(); });
 
 // ---------- Avisos ----------
 // Pide al servidor que envíe las notificaciones push de un cambio (si falla, el cambio ya está hecho y registrado)
@@ -171,25 +172,102 @@ async function pushCard(compact) {
       : 'Activa los avisos para enterarte al momento de solicitudes de cambio y de cambios en tu programación.'), btn);
 }
 
+// ---------- Entrada (diseño común: marca con latido arriba, acción abajo) ----------
+const SVGNS = 'http://www.w3.org/2000/svg';
+const sv = (tag, attrs = {}, ...kids) => { const el = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); kids.forEach((k) => el.append(k)); return el; };
+const AUTH_STEPS = { email: .25, code: .6, mfa: .85, done: 1 };
+function authShell(step, ...body) {
+  $tabs.replaceChildren(); document.getElementById('install').hidden = true;
+  const bar = h('div', { class: 'auth-bar' }, h('i', { style: `width:${Math.round((AUTH_STEPS[step] ?? .5) * 100)}%` }));
+  const ekg = sv('svg', { viewBox: '0 0 390 64', class: 'auth-ekg', 'aria-hidden': 'true' },
+    sv('defs', {}, sv('linearGradient', { id: 'ekgfade', x1: '0', x2: '1', y1: '0', y2: '0' },
+      sv('stop', { offset: '0', 'stop-color': '#53C0B7', 'stop-opacity': '0' }), sv('stop', { offset: '.3', 'stop-color': '#53C0B7', 'stop-opacity': '.6' }),
+      sv('stop', { offset: '.7', 'stop-color': '#1F8A80' }), sv('stop', { offset: '1', 'stop-color': '#1F8A80' }))),
+    sv('path', { class: 'ekg', d: 'M0 36H70l5-4 5 4h8l4-20 6 38 5-26 4 8H160l5-4 5 4h8l4-20 6 38 5-26 4 8H250l5-4 5 4h8l5-28 7 48 6-32 4 12H330', stroke: 'url(#ekgfade)', 'stroke-width': '2.4', fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+    sv('circle', { class: 'ekgdot', cx: '330', cy: '36', r: '3.5', fill: '#1F8A80' }));
+  const mark = h('div', { class: 'auth-mark' }, step === 'done' ? h('span', { class: 'burst' }) : [h('span', { class: 'halo' }), h('span', { class: 'halo halo2' })],
+    h('span', { class: 'disc' }, h('img', { src: 'brand/simbolo-rgv.svg', alt: '', width: 62, height: 58 })));
+  const bodyEl = h('div', { class: 'auth-body' }, ...body);
+  // Si la pantalla de entrada ya está puesta, solo cambia el contenido: el latido y el halo siguen sin reiniciarse
+  const cur = $app.querySelector(':scope > .auth');
+  if (cur && document.body.classList.contains('auth-mode')) {
+    cur.querySelector('.auth-bar i').style.width = bar.firstChild.style.width;
+    if (step === 'done') cur.querySelector('.auth-mark').replaceWith(mark);
+    cur.querySelector('.auth-body').replaceWith(bodyEl);
+    return;
+  }
+  document.body.classList.add('auth-mode');
+  show(h('div', { class: 'auth' }, bar,
+    h('section', { class: 'auth-stage' }, mark, h('p', { class: 'auth-name' }, 'RGV Salud'), h('p', { class: 'auth-area' }, 'Urgencias'), ekg), bodyEl));
+}
+const leaveAuth = () => document.body.classList.remove('auth-mode');
+// Casillas de código: un campo real (teclado numérico, pegar y autocompletar del móvil) y las casillas encima, solo visuales
+function codeBoxes(n, label, onFull) {
+  const half = n / 2, input = h('input', { class: 'cin', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: n, 'aria-label': label, spellcheck: 'false' });
+  const boxes = RANGE(0, n - 1).map((i) => h('span', { class: 'cbox' + (i === half - 1 ? ' gap' : '') }));
+  const row = h('div', { class: 'crow' + (n === 8 ? ' n8' : ''), 'aria-hidden': 'true' }, ...boxes);
+  const trace = sv('svg', { viewBox: '0 0 334 60', class: 'ctrace', 'aria-hidden': 'true' }, sv('path', { d: 'M0 30H132l6-5 6 5h8l6-22 8 46 7-32 5 8H334', stroke: '#53C0B7', 'stroke-width': '3', fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+  const wrap = h('div', { class: 'cwrap' }, input, row, trace);
+  let busy = false;
+  const paint = () => {
+    const v = input.value, focused = document.activeElement === input;
+    boxes.forEach((b, i) => { b.textContent = v[i] || ''; b.classList.toggle('on', !!v[i]); b.classList.toggle('cur', focused && !busy && i === Math.min(v.length, n - 1)); });
+  };
+  input.addEventListener('input', () => {
+    if (busy) return;
+    input.value = input.value.replace(/\D/g, '').slice(0, n); wrap.classList.remove('err'); paint();
+    if (input.value.length === n) onFull(input.value);
+  });
+  input.addEventListener('focus', paint); input.addEventListener('blur', paint);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && input.value.length >= 6 && !busy) { e.preventDefault(); onFull(input.value); } });
+  return {
+    el: wrap, input, focus: () => setTimeout(() => input.focus(), 60),
+    squeeze: () => { busy = true; input.blur(); wrap.classList.add('squeeze'); paint(); },
+    trace: () => wrap.classList.add('tracing'),
+    fail: () => { busy = false; wrap.classList.remove('squeeze'); void wrap.offsetWidth; wrap.classList.add('err'); input.value = ''; paint(); input.focus(); },
+  };
+}
+// Animación de confirmación (casillas → línea → latido) mientras se comprueba el código; respeta «reducir movimiento»
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const wait = (ms) => new Promise((r) => setTimeout(r, calm() ? 0 : ms));
+async function checkCode(cb, status, run) {
+  S.entering = true; // la propia pantalla decide qué viene después (evita que la app se pinte a mitad de la animación)
+  status.className = 'auth-status busy'; status.textContent = 'Comprobando…';
+  cb.squeeze();
+  const [res] = await Promise.all([run(), wait(450)]);
+  if (res && res.error) { S.entering = false; return res; }
+  cb.trace(); await wait(750);
+  return res;
+}
+async function authDone() {
+  authShell('done', h('div', { class: 'auth-ok pop', 'aria-hidden': 'true' }, sv('svg', { viewBox: '0 0 32 32', width: 28, height: 28 }, sv('path', { d: 'M8.5 16.5l5 5 10-11', stroke: '#fff', 'stroke-width': '3.4', fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }))),
+    h('h1', { class: 'auth-h' }, 'Ya estás dentro'), h('p', { class: 'auth-p' }, 'Abriendo tu mes…'), h('div', { class: 'auth-load' }, h('i')));
+  await wait(900); S.entering = false; leaveAuth(); boot();
+}
+const authHelp = (left, right, bottom) => h('div', { class: 'auth-foot' }, h('div', { class: 'auth-help' }, h('span', {}, left), right), bottom ? h('p', { class: 'auth-small' }, bottom) : null);
+const authLogout = () => h('button', { class: 'auth-link muted', type: 'button', onclick: async () => { await sb.auth.signOut(); location.reload(); } }, 'Salir');
+
 // ---------- Verificación en dos pasos (app de autenticación) ----------
 function mfaShell(title, ...body) {
-  $tabs.replaceChildren(); document.getElementById('logout').hidden = false;
-  show(h('div', { class: 'card login' }, h('img', { src: 'brand/logo-rgv-salud.svg', alt: 'RGV Salud', class: 'login-logo', width: 220, height: 77 }), h('h1', {}, title), ...body));
+  authShell('mfa', h('h1', { class: 'auth-h' }, title), h('div', { class: 'auth-flow' }, ...body), h('div', { class: 'auth-foot' }, authLogout()));
 }
 async function renderMfaChallenge() {
   const f = ((await sb.auth.mfa.listFactors()).data || {}).totp || [];
   const factor = f.find((x) => x.status === 'verified');
   if (!factor) return renderMfaEnroll(true, () => boot());
-  const msg = h('p', { class: 'note', role: 'alert' });
-  const code = h('input', { id: 'totp', type: 'text', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6, placeholder: '123456', class: 'otp' });
-  const form = h('form', { onsubmit: async (e) => {
-    e.preventDefault(); msg.textContent = '';
-    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.value.replace(/\D/g, '') });
-    if (error) { msg.textContent = 'Código incorrecto o caducado. Usa el que muestra ahora tu app de autenticación.'; code.select(); } else boot();
-  } }, h('div', { class: 'field' }, h('label', { for: 'totp' }, 'Código de tu app de autenticación'), code), h('button', { class: 'btn wide', type: 'submit' }, 'Verificar'), msg);
-  mfaShell('Verificación en dos pasos', h('p', { class: 'sub' }, 'Abre tu app de autenticación (Google Authenticator, Microsoft Authenticator…) y escribe el código de 6 cifras de "RGV Salud".'), form,
-    h('p', { class: 'note' }, 'Si has perdido el móvil, pide a otro administrador de RGV que restablezca tu verificación.'));
-  setTimeout(() => code.focus(), 50);
+  const status = h('p', { class: 'auth-status', role: 'status' }, 'Se comprueba solo al escribir la última cifra.');
+  const cb = codeBoxes(6, 'Código de tu app de autenticación', async (v) => {
+    const r = await checkCode(cb, status, () => sb.auth.mfa.challengeAndVerify({ factorId: factor.id, code: v }));
+    if (r.error) { cb.fail(); status.className = 'auth-status err'; status.textContent = 'Código incorrecto o caducado. Escribe el que muestra ahora tu app de autenticación.'; }
+    else authDone();
+  });
+  authShell('mfa', h('h1', { class: 'auth-h' }, 'Confirma que eres tú'),
+    h('p', { class: 'auth-p' }, 'Abre tu app de autenticación y escribe el código de 6 cifras de «RGV Salud».'),
+    h('div', { class: 'auth-code' }, cb.el, status),
+    authHelp('¿No es tu cuenta?', authLogout(), 'Si has cambiado de móvil, otro administrador de RGV puede reiniciar tu verificación en dos pasos.'));
+  const hint = status.textContent;
+  cb.input.addEventListener('input', () => { if (status.classList.contains('err')) { status.className = 'auth-status'; status.textContent = hint; } });
+  cb.focus();
 }
 async function renderMfaEnroll(mandatory, onDone) {
   // Se reutiliza la configuración en curso (aunque el móvil recargue la app al volver de la app de autenticación):
@@ -244,35 +322,63 @@ async function mfaCard() {
 }
 
 function renderLogin(sentTo) {
-  $tabs.replaceChildren();
-  const msg = h('p', { class: 'note', role: 'alert' });
-  let form;
   if (!sentTo) {
-    const email = h('input', { id: 'em', type: 'email', required: true, autocomplete: 'email', inputmode: 'email', placeholder: 'tu@correo.com' });
-    form = h('form', { onsubmit: async (e) => {
-      e.preventDefault(); const btn = form.querySelector('button'); btn.disabled = true; msg.textContent = '';
-      const { error } = await sb.auth.signInWithOtp({ email: email.value.trim(), options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
-      btn.disabled = false;
+    const msg = h('p', { class: 'auth-status err', role: 'alert' });
+    const email = h('input', { id: 'em', type: 'email', required: true, autocomplete: 'email', inputmode: 'email', placeholder: 'nombre@correo.com', autocapitalize: 'off', spellcheck: 'false' });
+    const btn = h('button', { class: 'auth-cta', type: 'submit', disabled: true }, 'Enviar código');
+    const valid = () => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.value.trim());
+    email.addEventListener('input', () => { btn.disabled = !valid(); msg.textContent = ''; });
+    const form = h('form', { class: 'auth-form', onsubmit: async (e) => {
+      e.preventDefault(); if (!valid()) return; btn.disabled = true; btn.textContent = 'Enviando…'; msg.textContent = '';
+      const to = email.value.trim();
+      const { error } = await sb.auth.signInWithOtp({ email: to, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+      btn.disabled = false; btn.textContent = 'Enviar código';
       // Solo entran los correos a los que RGV ha dado acceso. El mensaje es el mismo exista o no la cuenta,
       // para no revelar qué correos están dados de alta.
       if (error && /rate|seconds/i.test(error.message)) msg.textContent = 'Has pedido varios códigos seguidos. Espera un minuto y vuelve a intentarlo.';
       else if (error && !/signup|not allowed|not found|disabled/i.test(error.message)) msg.textContent = 'No se pudo enviar el código. Inténtalo de nuevo en unos minutos.';
-      else renderLogin(email.value.trim());
-    } }, h('div', { class: 'field' }, h('label', { for: 'em' }, 'Tu correo'), email), h('button', { class: 'btn wide', type: 'submit' }, 'Recibir código de acceso'), msg);
-  } else {
-    const code = h('input', { id: 'otp', type: 'text', required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6,8}', maxlength: 8, placeholder: '123456', class: 'otp' });
-    form = h('form', { onsubmit: async (e) => {
-      e.preventDefault(); const btn = form.querySelector('button'); btn.disabled = true; msg.textContent = '';
-      const { error } = await sb.auth.verifyOtp({ email: sentTo, token: code.value.replace(/\D/g, ''), type: 'email' });
-      btn.disabled = false;
-      if (error) msg.textContent = 'El código no es válido o ha caducado. Revisa el último correo o pide uno nuevo.'; else boot();
-    } }, h('p', { class: 'sub' }, `Si ${sentTo} tiene acceso, te llegará un código en unos segundos. Escríbelo aquí. Si no te llega, pide el acceso a la coordinación de RGV.`),
-      h('div', { class: 'field' }, h('label', { for: 'otp' }, 'Código de acceso'), code), h('button', { class: 'btn wide', type: 'submit' }, 'Entrar'), msg,
-      h('div', { class: 'row' }, h('button', { class: 'link dark', type: 'button', onclick: () => renderLogin() }, 'Usar otro correo o pedir un código nuevo')));
-    setTimeout(() => code.focus(), 50);
+      else { try { sessionStorage.setItem('rgv-otp-sent', String(Date.now())); } catch (e2) {} renderLogin(to); }
+    } },
+      h('h1', { class: 'auth-h' }, 'Entra en tu cuenta'),
+      h('p', { class: 'auth-p' }, 'Te enviamos un código de un solo uso. Sin contraseñas.'),
+      h('label', { class: 'auth-field', for: 'em' }, h('span', {}, 'Correo'), email), msg,
+      h('div', { class: 'auth-foot' }, btn, h('p', { class: 'auth-small center' }, 'Acceso solo por invitación de RGV Salud')));
+    authShell('email', form);
+    return;
   }
-  show(h('div', { class: 'card login' }, h('img', { src: 'brand/logo-rgv-salud.svg', alt: 'RGV Salud', class: 'login-logo', width: 220, height: 77 }), h('h1', { style: 'text-align:center' }, 'Urgencias'),
-    !sentTo ? h('p', { class: 'sub' }, 'El acceso es por invitación de RGV. Escribe tu correo y te enviaremos un código para entrar.') : null, form));
+  const N = Number(window.APP_CONFIG.OTP_LENGTH) || 8;
+  const status = h('p', { class: 'auth-status', role: 'status' }, 'Se comprueba solo al escribir la última cifra. Puedes pegarlo.');
+  const cb = codeBoxes(N, 'Código de acceso del correo', async (v) => {
+    const r = await checkCode(cb, status, () => sb.auth.verifyOtp({ email: sentTo, token: v, type: 'email' }));
+    if (r.error) { cb.fail(); status.className = 'auth-status err'; status.textContent = 'Ese código no es válido o ha caducado. Revisa el último correo o pide uno nuevo.'; return; }
+    const lvl = (await sb.auth.mfa.getAuthenticatorAssuranceLevel()).data || {};
+    if (lvl.nextLevel === 'aal2' && lvl.currentLevel !== 'aal2') { S.entering = false; return renderMfaChallenge(); }
+    authDone();
+  });
+  // Reenvío: Supabase permite un código nuevo cada 60 s por correo
+  let sentAt = Date.now(); try { sentAt = Number(sessionStorage.getItem('rgv-otp-sent')) || sentAt; } catch (e) {}
+  const resend = h('button', { class: 'auth-link', type: 'button' });
+  const tick = () => {
+    if (!resend.isConnected) return;
+    const left = Math.max(0, 60 - Math.floor((Date.now() - sentAt) / 1000));
+    resend.disabled = left > 0; resend.textContent = left > 0 ? `Reenviar en ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Reenviar código';
+    if (left > 0) setTimeout(tick, 1000);
+  };
+  resend.onclick = async () => {
+    resend.disabled = true;
+    const { error } = await sb.auth.signInWithOtp({ email: sentTo, options: { emailRedirectTo: location.origin + location.pathname, shouldCreateUser: false } });
+    if (error && /rate|seconds/i.test(error.message)) toast('Espera un poco antes de pedir otro código');
+    else toast('Te hemos enviado un código nuevo');
+    sentAt = Date.now(); try { sessionStorage.setItem('rgv-otp-sent', String(sentAt)); } catch (e) {} tick();
+  };
+  authShell('code', h('h1', { class: 'auth-h' }, 'Revisa tu correo'),
+    h('p', { class: 'auth-p' }, `Si tienes acceso, te hemos enviado un código de ${N} cifras a`),
+    h('div', { class: 'auth-chip' }, h('span', {}, sentTo), h('button', { class: 'auth-link', type: 'button', onclick: () => renderLogin() }, 'Cambiar')),
+    h('div', { class: 'auth-code' }, cb.el, status),
+    authHelp('¿No te ha llegado?', resend, 'Mira también en correo no deseado. Si sigue sin llegar, pide a la coordinación de RGV que revise tu acceso.'));
+  const hint = status.textContent;
+  cb.input.addEventListener('input', () => { if (status.classList.contains('err')) { status.className = 'auth-status'; status.textContent = hint; } });
+  tick(); cb.focus();
 }
 
 // ---------- Instalar en el móvil ----------
