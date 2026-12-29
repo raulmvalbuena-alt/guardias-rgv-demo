@@ -263,3 +263,6 @@ body.auth-mode main{max-width:none;padding:0;margin:0}
 @keyframes auth-fill{from{width:0}}
 @media (prefers-reduced-motion:reduce){.auth *,.auth *::before,.auth *::after{animation:none !important;transition:none !important}.auth-ekg .ekg{stroke-dashoffset:0}}
 @media (min-width:700px){.auth{min-height:auto;margin:40px auto;border-radius:24px;box-shadow:0 1px 2px rgba(19,33,44,.06),0 24px 60px -24px rgba(23,55,84,.35);overflow:hidden}body.auth-mode{background:#EEF3F5}.auth-body{min-height:340px}}
+
+input.prio{width:20px;height:20px;accent-color:var(--rgv-teal,#53C0B7);cursor:pointer}
+td.center{text-align:center}

@@ -659,7 +659,17 @@ function periodPicker(onchange) {
 async function viewPanel() {
   const news = await newsCard();
   const pick = periodPicker(viewPanel), p = S.periods.find((x) => x.id === S.periodId);
-  const [docs, prefs, runs] = await Promise.all([sb.from('doctors').select('*').eq('active', true).order('code'), sb.from('prefs').select('*').eq('period_id', p.id), sb.from('runs').select('*').eq('period_id', p.id).order('id', { ascending: false })].map((q) => q.then(must)));
+  const [docs, prefs, runs, prios] = await Promise.all([sb.from('doctors').select('*').eq('active', true).order('code'), sb.from('prefs').select('*').eq('period_id', p.id), sb.from('runs').select('*').eq('period_id', p.id).order('id', { ascending: false }), sb.from('period_priority').select('doctor').eq('period_id', p.id)].map((q) => q.then(must)));
+  const prioSet = new Set(prios.map((x) => x.doctor));
+  // Preferente: RGV lo marca cada mes; el motor le da primero las horas que pidió, hasta su máximo
+  const setPrio = async (code, on, box) => {
+    box.disabled = true;
+    const { error } = on ? await sb.from('period_priority').insert({ period_id: p.id, doctor: code }) : await sb.from('period_priority').delete().eq('period_id', p.id).eq('doctor', code);
+    box.disabled = false;
+    if (error) { box.checked = !on; return toast('No se pudo guardar: ' + error.message); }
+    if (on) prioSet.add(code); else prioSet.delete(code);
+    toast((on ? `${nm(code)} es preferente este mes.` : `${nm(code)} ya no es preferente.`) + (runs.some((r) => ['ok', 'publicado'].includes(r.status)) ? ' Genera las propuestas de nuevo para aplicarlo.' : ''));
+  };
   const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x])), days = daysOf(p), need = days.length * S.mods.reduce((a, m) => a + m.hours, 0);
   const sent = docs.filter((d) => pf[d.code] && pf[d.code].submitted_at), pend = docs.filter((d) => !(pf[d.code] && pf[d.code].submitted_at));
   const cap = prefs.reduce((a, x) => a + (x.hours_max || 0), 0), withMax = prefs.filter((x) => x.hours_max != null).length;
@@ -676,12 +686,15 @@ async function viewPanel() {
     h('div', { class: 'grid2' },
       h('div', { class: 'card' }, h('div', { class: 'row', style: 'justify-content:space-between' }, h('h2', {}, 'Entregas'),
           mail ? h('a', { class: 'btn sec', href: 'mailto:' + mail + '?subject=' + encodeURIComponent('Preferencias ' + p.name), style: 'display:inline-flex;align-items:center;text-decoration:none' }, `Escribir a ${pend.length} sin respuesta`) : null),
-        h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Profesional', 'Estado', 'Horas', 'Noches máx.', 'Modo'].map((t) => h('th', {}, t)))),
+        h('div', { class: 'scroll' }, h('table', {}, h('thead', {}, h('tr', {}, ['Profesional', 'Estado', 'Horas', 'Noches máx.', 'Modo'].map((t) => h('th', {}, t)), h('th', { title: 'El motor le da primero las horas que pidió, hasta su máximo. Se marca cada mes.' }, 'Preferente'))),
           h('tbody', {}, docs.map((d) => { const x = pf[d.code], ok = x && x.submitted_at;
             return h('tr', {}, h('td', {}, h('b', {}, nm(d.code)), d.is_senior ? ' · sénior' : ''), h('td', {}, h('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, h('span', { class: 'badge ' + (ok ? 'ok' : '') }, ok ? 'Recibida' : 'Sin respuesta'),
                 x ? h('button', { class: 'btn sec small', type: 'button', 'aria-label': 'Ver lo que ha marcado ' + nm(d.code), onclick: () => showPrefs(p, d, x) }, 'Ver') : null)),
               h('td', {}, x && x.hours_max != null ? `${x.hours_min ?? 0}–${x.hours_max} h` : '—'), h('td', {}, x && x.max_nights != null ? x.max_nights : '—'),
-              h('td', {}, x ? (x.mode === 'todos' ? 'Todos los marcados' : x.full_availability ? 'Disponibilidad completa' : 'Elige') : '—')); }))))),
+              h('td', {}, x ? (x.mode === 'todos' ? 'Todos los marcados' : x.full_availability ? 'Disponibilidad completa' : 'Elige') : '—'),
+              h('td', { class: 'center' }, (() => { const box = h('input', { type: 'checkbox', class: 'prio', checked: prioSet.has(d.code), 'aria-label': 'Preferente este mes: ' + nm(d.code) });
+                box.addEventListener('change', () => setPrio(d.code, box.checked, box)); return box; })())); }))),
+        h('p', { class: 'note' }, 'Preferente: el motor le da primero las horas que pidió, hasta su máximo; el resto se reparte entre los demás. Solo lo ve la coordinación y se marca cada mes, antes de generar las propuestas.'))),
       h('div', {},
         h('div', { class: 'card' }, h('h2', {}, 'Periodo'), h('div', { class: 'row' },
           h('button', { class: 'btn sec', type: 'button', onclick: () => setStatus('abierto'), disabled: p.status === 'abierto' }, 'Abrir preferencias'),
@@ -876,6 +889,7 @@ async function showPrefs(p, d, x) {
 // ---------- Evaluación de una propuesta (solo RGV) ----------
 async function evalView(p, run, asg, docs, prefs) {
   const avail = must(await sb.from('availability').select('doctor,day,module,available').eq('period_id', p.id));
+  const PRIO = new Set(must(await sb.from('period_priority').select('doctor').eq('period_id', p.id)).map((x) => x.doctor));
   const A = {}; avail.forEach((a) => (A[a.doctor + '|' + a.day + '|' + a.module] = a.available));
   const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x])), dk = Object.fromEntries(docs.map((d) => [d.code, d]));
   const days = daysOf(p), mod = Object.fromEntries(S.mods.map((m) => [m.code, m])), month = p.start_date.slice(0, 7);
@@ -927,7 +941,7 @@ async function evalView(p, run, asg, docs, prefs) {
     h('span', {}, h('b', {}, title), ' · ' + txt));
   const go = h('button', { class: 'btn', type: 'button', disabled: true, onclick: () => recalc(choice) }, 'Es el criterio actual');
   const pctCls = (r) => r.mn == null ? '' : r.h >= r.mn ? 'ok' : r.cap < r.mn ? 'own' : '';
-  const note = (r) => r.mn == null ? 'Sin mínimo' : r.h >= r.mn ? 'Llega a su mínimo' : r.cap < r.mn ? `Su oferta no llega (≈${r.cap} h)` : 'Recorte repartido';
+  const note = (r) => PRIO.has(r.c) ? (r.mx != null && r.h >= r.mx ? 'Preferente: llega a su máximo' : r.cap < (r.mx ?? r.mn ?? 0) ? `Preferente: su oferta no llega (≈${r.cap} h)` : 'Preferente: no llega a su máximo') : r.mn == null ? 'Sin mínimo' : r.h >= r.mn ? 'Llega a su mínimo' : r.cap < r.mn ? `Su oferta no llega (≈${r.cap} h)` : 'Recorte repartido';
   const SC = Math.max(200, ...rows.map((r) => Math.max(r.h, r.mx || 0)));
   return [
     h('div', { class: 'kpis' },
@@ -947,7 +961,7 @@ async function evalView(p, run, asg, docs, prefs) {
         h('div', { class: 'scroll' }, h('table', { class: 'evt' },
           h('thead', {}, h('tr', {}, ['Profesional', 'Horas', `Sobre 0–${SC} h`, 'Del mínimo', 'Noches', 'Fines sem.', 'Observación'].map((t, i) => h('th', { scope: 'col', class: [1, 3, 4, 5].includes(i) ? 'num' : '' }, t)))),
           h('tbody', {}, rows.map((r) => h('tr', {},
-            h('th', { scope: 'row' }, h('div', {}, nm(r.c)), h('div', { class: 'note' }, (dk[r.c].is_senior ? 'sénior · ' : '') + (r.todos ? 'quiere todos' : 'le vale cualquiera'))),
+            h('th', { scope: 'row' }, h('div', {}, nm(r.c)), h('div', { class: 'note' }, (PRIO.has(r.c) ? 'preferente · ' : '') + (dk[r.c].is_senior ? 'sénior · ' : '') + (r.todos ? 'quiere todos' : 'le vale cualquiera'))),
             h('td', { class: 'num' }, h('b', {}, r.h + ' h'), h('div', { class: 'note' }, `${r.mn ?? '—'}–${r.mx ?? '—'} h`)),
             h('td', {}, h('div', { class: 'hbar' },
               r.mn != null ? h('i', { class: 'band', style: `left:${r.mn / SC * 100}%;width:${(Math.min(r.mx ?? SC, SC) - r.mn) / SC * 100}%` }) : null,

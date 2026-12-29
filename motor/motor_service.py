@@ -48,6 +48,8 @@ def solve(run):
     d0, d1 = dt.date.fromisoformat(period['start_date']), dt.date.fromisoformat(period['end_date'])
     days = [d0 + dt.timedelta(i) for i in range((d1 - d0).days + 1)]
     DOCS = [c for c in doctors if c in prefs]
+    # Preferentes del periodo (los marca RGV): se les dan primero las horas que pidieron, hasta su máximo
+    PRIO = {r['doctor'] for r in get('period_priority', period_id='eq.%d' % period['id'])}
 
     def allowed(c, d, k):
         v = avail.get((c, d.isoformat(), k))
@@ -113,6 +115,12 @@ def solve(run):
             # así el recorte se reparte entre todos en lugar de caer sobre unos pocos
             for frac, w in (((0.10, 40), (0.25, 80), (0.40, 160)) if period.get('priority', 'equidad') == 'equidad' else ()):
                 e = m.NewIntVar(0, 400, ''); m.Add(e >= p['hours_min'] - h - int(p['hours_min'] * frac)); pen.append((w, e))
+        if c in PRIO:
+            # Cada hora que le falte hasta su máximo (o su mínimo, si no puso máximo) pesa más que cualquier
+            # recorte de otro profesional (como mucho 320 por hora), así el motor les da sus horas primero
+            objetivo = p['hours_max'] if p['hours_max'] is not None else p['hours_min']
+            if objetivo:
+                falta = m.NewIntVar(0, 400, ''); m.Add(falta >= objetivo - h); pen.append((500, falta))
         if p['mode'] == 'todos':
             for d in days:
                 for k in mods:
@@ -153,7 +161,7 @@ def solve(run):
     over = sum(max(0, hours[c] - prefs[c]['hours_max']) for c in DOCS if prefs[c]['hours_max'] is not None)
     vacant = [(d, k) for d in days for k in mods if (d, k) not in asg]
     summary = {'covered': len(asg), 'total': len(days) * len(mods), 'vacant_hours': sum(mods[k]['hours'] for _, k in vacant),
-               'over_hours': over, 'violations': 0, 'doctors_with_prefs': len(DOCS)}
+               'over_hours': over, 'violations': 0, 'doctors_with_prefs': len(DOCS), 'priority_doctors': len(PRIO & set(DOCS))}
     # Las horas por profesional NO van en el resumen: los profesionales pueden leer el resumen de una programación confirmada
     return rows, approvals, summary
 
