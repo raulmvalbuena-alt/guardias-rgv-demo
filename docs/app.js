@@ -656,6 +656,13 @@ function periodPicker(onchange) {
     S.periods.map((p) => h('option', { value: p.id, selected: p.id === S.periodId }, `${p.name} (${p.status})`)));
 }
 
+// Pide dos propuestas nuevas: borra las anteriores no publicadas del periodo y arranca el motor al momento
+async function requestProposals(periodId) {
+  must(await sb.rpc('generate_proposals', { p_period: periodId }));
+  S.runId = null;
+  const { data } = await sb.functions.invoke('motor', { body: {} });
+  toast(data && data.started ? 'Motor en marcha. Las propuestas estarán en 3 o 4 minutos.' : 'Pedido al motor. Tarda unos minutos (se revisa cada 10 min).');
+}
 async function viewPanel() {
   const news = await newsCard();
   const pick = periodPicker(viewPanel), p = S.periods.find((x) => x.id === S.periodId);
@@ -673,7 +680,12 @@ async function viewPanel() {
   const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x])), days = daysOf(p), need = days.length * S.mods.reduce((a, m) => a + m.hours, 0);
   const sent = docs.filter((d) => pf[d.code] && pf[d.code].submitted_at), pend = docs.filter((d) => !(pf[d.code] && pf[d.code].submitted_at));
   const cap = prefs.reduce((a, x) => a + (x.hours_max || 0), 0), withMax = prefs.filter((x) => x.hours_max != null).length;
-  const gen = async () => { must(await sb.from('runs').insert([{ period_id: p.id, scenario: 'cobertura' }, { period_id: p.id, scenario: 'sin_exceso' }])); toast('Pedido al motor. Tarda unos minutos (se revisa cada 10 min).'); viewPanel(); };
+  const old = runs.filter((r) => ['ok', 'error', 'solicitado'].includes(r.status)).length;
+  const gen = () => {
+    const go = async () => { await requestProposals(p.id); viewPanel(); };
+    if (!old) return go();
+    confirmDlg('¿Generar propuestas nuevas?', `Se borrarán las ${old} propuestas anteriores de ${p.name} que no están publicadas. Una programación ya publicada se conserva.`, 'Generar', go);
+  };
   const setStatus = async (st) => { must(await sb.from('periods').update({ status: st }).eq('id', p.id)); S.periods = must(await sb.from('periods').select('*').order('start_date')); viewPanel(); };
   const mail = pend.filter((d) => d.email).map((d) => d.email).join(',');
   showIf('panel', news,
@@ -933,9 +945,9 @@ async function evalView(p, run, asg, docs, prefs) {
   const prio = p.priority || 'equidad';
   const recalc = async (val) => {
     must(await sb.from('periods').update({ priority: val }).eq('id', p.id));
-    must(await sb.from('runs').insert([{ period_id: p.id, scenario: 'cobertura' }, { period_id: p.id, scenario: 'sin_exceso' }]));
+    await requestProposals(p.id);
     S.periods = must(await sb.from('periods').select('*').order('start_date'));
-    toast('Pedido al motor con el nuevo criterio. Las propuestas nuevas aparecerán en unos minutos.'); viewRevision(); };
+    viewRevision(); };
   let choice = prio;
   const radio = (val, title, txt) => h('label', { class: 'radio' }, h('input', { type: 'radio', name: 'prio', value: val, checked: prio === val, onchange: () => { choice = val; go.disabled = choice === prio; go.textContent = choice === prio ? 'Es el criterio actual' : 'Recalcular las dos propuestas'; } }),
     h('span', {}, h('b', {}, title), ' · ' + txt));
