@@ -72,10 +72,10 @@ async function boot() {
   S.mods = must(await sb.from('modules').select('*').order('sort'));
   S.periods = must(await sb.from('periods').select('*').order('start_date'));
   S.news = S.role === 'rgv' ? await countNews() : 0;
-  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes' + (S.news ? ` (${S.news})` : '')], ['revision', 'Revisión de la programación'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['cuadrante', 'Mis módulos']];
+  const tabs = S.role === 'rgv' ? [['panel', 'Panel del mes' + (S.news ? ` (${S.news})` : '')], ['revision', 'Revisión de la programación'], ['medicos', 'Profesionales']] : [['datos', 'Mis preferencias'], ['calendario', 'Mi disponibilidad'], ['resumen', 'Revisar y enviar'], ['cuadrante', 'Mis módulos']];
   S.tab = S.tab || tabs[0][0];
   $tabs.replaceChildren(...tabs.map(([k, t]) => h('button', { type: 'button', 'aria-current': S.tab === k ? 'page' : null, onclick: () => { S.tab = k; boot(); } }, t)));
-  await ({ datos: viewDatos, calendario: viewCalendario, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
+  await ({ datos: viewDatos, calendario: viewCalendario, resumen: viewResumen, cuadrante: viewCuadrante, panel: viewPanel, revision: viewRevision, medicos: viewMedicos })[S.tab]();
   if (S.tab === 'datos') { const c = await mfaCard(), pc = await pushCard(false); if (S.tab === 'datos') $app.append(pc, c); }
 }
 document.getElementById('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
@@ -552,8 +552,131 @@ async function viewCalendario() {
     h('section', { class: 'sec foot' },
       h('div', { class: 'stats' }, h('div', {}, h('b', {}, th), 'h máx. posibles'), h('div', {}, h('b', {}, tn), 'días con noche'), h('div', { class: tr ? 'bad' : '' }, h('b', {}, tr), 'a revisar')),
       h('div', { class: 'row' }, h('span', { class: 'note' }, pref.submitted_at ? 'Enviada el ' + new Date(pref.submitted_at).toLocaleString('es-ES') : 'Aún no enviada'),
-        h('button', { class: 'btn', type: 'button', onclick: async () => {
-          must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString() })); prefsChanged(true); toast('Disponibilidad enviada a RGV'); viewCalendario(); } }, pref.submitted_at ? 'Volver a enviar a RGV' : 'Enviar a RGV')))));
+        h('button', { class: 'btn', type: 'button', onclick: () => { S.tab = 'resumen'; boot(); } }, 'Revisar y enviar')))));
+}
+
+// ---------- Paso 3: revisar y enviar ----------
+// Resumen en lenguaje normal + como mucho 3 avisos (los más importantes), cada uno con un solo arreglo.
+// Solo impide enviar si no hay nada marcado o el mínimo de horas supera el máximo.
+async function viewResumen() {
+  const p = openPeriod();
+  if (!p) return showIf('resumen', h('div', { class: 'card' }, 'No hay ningún periodo abierto.'));
+  const { pref, map } = await loadMine(p);
+  const days = daysOf(p), full = !!pref.full_availability, nmax = pref.max_nights ?? 15, todos = pref.mode === 'todos';
+  const eff = (d, m) => { const v = map[d + '|' + m]; if (nmax === 0 && m[0] === 'N') return false; return v === undefined ? full : v; };
+  const blk = (d, b) => S.mods.some((m) => m.block === b && eff(d, m.code));
+  const anyMark = Object.values(map).some((v) => v === true);
+  const used = days.filter((d) => S.mods.some((m) => eff(d, m.code)));
+  const nMods = days.reduce((t, d) => t + S.mods.filter((m) => eff(d, m.code)).length, 0);
+  const nightDays = days.filter((d) => blk(d, 'N')), nN = nightDays.length;
+  // tramos de noches seguidas
+  const runs = []; nightDays.forEach((d) => { const r = runs[runs.length - 1]; if (r && addDays(r[1], 1) === d) r[1] = d; else runs.push([d, d]); });
+  const len = (r) => Math.round((D(r[1]) - D(r[0])) / 864e5) + 1;
+  const usableN = runs.reduce((t, r) => t + (pref.accept_2nights ? len(r) - Math.floor(len(r) / 3) : Math.ceil(len(r) / 2)), 0);
+  const dayBest = days.reduce((t, d) => t + maxDay((m) => eff(d, m) && m[0] !== 'N', pref), 0);
+  const nightH = Math.max(...S.mods.filter((m) => m.block === 'N').map((m) => m.hours), 0);
+  const cap = dayBest + Math.min(usableN, nmax) * nightH;
+  const blockMax = (d, b) => Math.max(0, ...S.mods.filter((m) => m.block === b && eff(d, m.code)).map((m) => m.hours));
+  const markedH = days.reduce((t, d) => t + blockMax(d, 'M') + blockMax(d, 'T') + blockMax(d, 'N'), 0);
+  const isWe = (d) => D(d).getDay() % 6 === 0;
+  const nWe = new Set(used.filter(isWe).map((d) => (D(d).getDay() === 0 ? addDays(d, -1) : d))).size;
+  const dm = (d) => D(d).getDate();
+  const fmtRun = (r) => (r[0] === r[1] ? 'el ' + dm(r[0]) : `del ${dm(r[0])} al ${dm(r[1])}`);
+  const join = (a) => (a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1]);
+  const save = async (patch) => { must(await sb.from('prefs').upsert({ ...pref, ...patch, updated_at: new Date().toISOString() })); if (pref.submitted_at) prefsChanged(); viewResumen(); };
+  const goCal = () => { S.tab = 'calendario'; boot(); }, goDatos = () => { S.tab = 'datos'; boot(); };
+  // Lo que impide enviar
+  const B = [];
+  if (!full && !anyMark) B.push(['No has marcado ningún día.', 'Ir a mi disponibilidad', goCal]);
+  if (pref.hours_min != null && pref.hours_max != null && +pref.hours_min > +pref.hours_max) B.push([`El mínimo de horas (${pref.hours_min} h) es mayor que el máximo (${pref.hours_max} h).`, 'Corregir las horas', goDatos]);
+  // Avisos, de más a menos importante
+  const W = [];
+  const lim = pref.max_continuous || 17;
+  if (runs.some((r) => len(r) > 1) && !pref.accept_2nights)
+    W.push([`Marcas noches seguidas (${join(runs.filter((r) => len(r) > 1).map(fmtRun))}), pero no aceptas 2 noches seguidas.`, 'Aceptar 2 noches seguidas', () => save({ accept_2nights: true })]);
+  if ((pref.accept_tn && lim < 16) || (pref.accept_mt && lim < 14))
+    W.push([`Tu máximo de ${lim} h seguidas no deja hacer el doblaje ${pref.accept_tn && lim < 16 ? 'tarde + noche' : 'mañana + tarde'} que aceptas.`, 'Subir el máximo a 17 h', () => save({ max_continuous: 17 })]);
+  if (pref.hours_min && used.length && cap < pref.hours_min)
+    W.push([`Con los días marcados llegarías a unas ${cap} h, menos que tu mínimo de ${pref.hours_min} h.`, 'Marcar más días', goCal]);
+  if (todos && pref.hours_max && markedH > pref.hours_max)
+    W.push([`Quieres todos los que marcas (unas ${markedH} h), más que tu máximo de ${pref.hours_max} h.`, 'Me vale cualquiera de los que marco', () => save({ mode: 'elegir' })]);
+  if (todos) {
+    const c = [];
+    days.forEach((d) => { const n = addDays(d, 1);
+      if (blk(d, 'M') && blk(d, 'N')) c.push(`el ${dm(d)} mañana y noche`);
+      if (blk(d, 'N') && (blk(n, 'M') || blk(n, 'T')) && days.includes(n)) c.push(`el ${dm(d)} noche y el ${dm(n)} ${blk(n, 'M') ? 'mañana' : 'tarde'}`);
+      if (!pref.accept_tm && blk(d, 'T') && ['M1', 'M2'].some((m) => eff(n, m)) && days.includes(n)) c.push(`el ${dm(d)} tarde y el ${dm(n)} mañana`); });
+    if (c.length) W.push([`Marcas módulos que no se pueden hacer juntos (${c[0]}${c.length > 1 ? ` y ${c.length - 1} más` : ''}).`, 'Revisar esos días', goCal]);
+    if (runs.some((r) => len(r) > 2)) W.push(['Marcas más de dos noches seguidas; alguna se quedará fuera.', 'Revisar esos días', goCal]);
+    if (pref.max_weekends != null && nWe > pref.max_weekends) W.push([`Marcas días en ${nWe} fines de semana y aceptas ${pref.max_weekends}.`, `Aceptar ${nWe} fines de semana`, () => save({ max_weekends: nWe })]);
+  }
+  if (pref.max_nights === 0 && Object.entries(map).some(([k, v]) => v && k.split('|')[1][0] === 'N'))
+    W.push(['Marcas noches, pero tu máximo de noches es 0.', 'Cambiar el máximo de noches', goDatos]);
+  const shown = [...B.map((x) => ['r', ...x]), ...W.slice(0, Math.max(0, 3 - B.length)).map((x) => ['o', ...x])];
+  const more = W.length - Math.max(0, 3 - B.length);
+  // Resumen en frases
+  const snap = { hours: [pref.hours_min, pref.hours_max], mode: pref.mode, nights: pref.max_nights, two: !!pref.accept_2nights, we: pref.max_weekends,
+    mt: pref.accept_mt ? (pref.prefer_mt ? 'pref' : 'si') : 'no', tn: pref.accept_tn ? (pref.prefer_tn ? 'pref' : 'si') : 'no', cont: lim, tm: !!pref.accept_tm,
+    days: used.length, mods: nMods, nN };
+  const hrs = (a, b) => (a == null && b == null ? 'sin horas indicadas' : `entre ${a ?? 0} y ${b ?? '—'} h`);
+  const hrsS = (a, b) => (a == null && b == null ? 'sin horas' : `${a ?? 0}–${b ?? '—'} h`);
+  const dbl = [pref.accept_mt ? 'mañana + tarde' + (pref.prefer_mt ? ' (lo prefieres)' : '') : null, pref.accept_tn ? 'tarde + noche' + (pref.prefer_tn ? ' (lo prefieres)' : '') : null].filter(Boolean);
+  const s1 = (used.length ? `Ofreces ${hrs(pref.hours_min, pref.hours_max)}` : 'Todavía no has marcado ningún día') + (used.length ? (full ? ', con disponibilidad completa' : '') + (todos ? ' y quieres todos los módulos que marcas.' : '; te vale cualquiera de los módulos que marcas.') : '.');
+  const s2 = `Hasta ${nmax} noches${nmax ? (pref.accept_2nights ? ', 2 seguidas sí' : ', nunca 2 seguidas') : ''}; hasta ${pref.max_weekends ?? 4} fines de semana. ${dbl.length ? 'Doblas ' + join(dbl) : 'Sin doblajes'}, con un máximo de ${lim} h seguidas.`;
+  // Cambios respecto a lo enviado
+  const prev = pref.sent_snapshot, L = { mt: { no: 'No', si: 'Acepto', pref: 'Lo prefiero' } };
+  const diffs = !prev ? [] : [
+    JSON.stringify(prev.hours) !== JSON.stringify(snap.hours) ? `horas ${hrsS(...prev.hours)} → ${hrsS(...snap.hours)}` : null,
+    prev.mode !== snap.mode ? `«${prev.mode === 'todos' ? 'quiero todos' : 'me vale cualquiera'}» → «${snap.mode === 'todos' ? 'quiero todos' : 'me vale cualquiera'}»` : null,
+    prev.nights !== snap.nights ? `noches ${prev.nights ?? '—'} → ${snap.nights ?? '—'}` : null,
+    prev.two !== snap.two ? `2 noches seguidas ${prev.two ? 'sí' : 'no'} → ${snap.two ? 'sí' : 'no'}` : null,
+    prev.we !== snap.we ? `fines de semana ${prev.we ?? '—'} → ${snap.we ?? '—'}` : null,
+    prev.mt !== snap.mt ? `mañana + tarde ${L.mt[prev.mt]} → ${L.mt[snap.mt]}` : null,
+    prev.tn !== snap.tn ? `tarde + noche ${L.mt[prev.tn]} → ${L.mt[snap.tn]}` : null,
+    prev.cont !== snap.cont ? `horas seguidas ${prev.cont} → ${snap.cont} h` : null,
+    prev.tm !== snap.tm ? `tarde y mañana siguiente ${prev.tm ? 'sí' : 'no'} → ${snap.tm ? 'sí' : 'no'}` : null,
+    prev.days !== snap.days || prev.mods !== snap.mods ? `disponibilidad ${prev.days} días / ${prev.mods} módulos → ${snap.days} días / ${snap.mods} módulos` : null].filter(Boolean);
+  // Calendario pequeño del mes
+  const lead = (D(days[0]).getDay() + 6) % 7;
+  const cal = h('div', { class: 'rv-month', role: 'img', 'aria-label': `Marcas ${used.length} días, ${nMods} módulos y ${nN} noches` },
+    ['L', 'M', 'X', 'J', 'V', 'S', 'D'].map((x) => h('span', { class: 'dow', 'aria-hidden': 'true' }, x)), RANGE(1, lead).map(() => h('span', {})),
+    days.map((d) => { const on = used.includes(d);
+      return h('div', { class: 'rv-day' + (on ? ' on' : '') }, h('b', {}, dm(d)), h('span', { class: 'segs' }, ['M', 'T', 'N'].map((b) => h('i', { class: 'seg ' + b + (blk(d, b) ? ' on' : '') })))); }));
+  const blocked = B.length > 0, sent = !!pref.submitted_at && !diffs.length && S.justSent;
+  const send = async (btn) => {
+    btn.disabled = true; btn.textContent = 'Enviando…';
+    must(await sb.from('prefs').upsert({ ...pref, submitted_at: new Date().toISOString(), sent_snapshot: snap, updated_at: new Date().toISOString() }));
+    prefsChanged(true); S.justSent = true; viewResumen();
+  };
+  if (sent) {
+    S.justSent = false;
+    return showIf('resumen', h('div', { class: 'rv rv-done' },
+      h('div', { class: 'rv-ok', 'aria-hidden': 'true' }, '✓'), h('h1', {}, 'Preferencias enviadas'),
+      h('p', { class: 'sub' }, `La coordinación de RGV ya las tiene. Recibirás un aviso cuando se publique la programación de ${p.name}.`),
+      h('div', { class: 'card rv-facts' },
+        h('div', {}, h('span', {}, 'Enviado'), h('b', {}, new Date(pref.submitted_at).toLocaleString('es-ES', { dateStyle: 'long', timeStyle: 'short' }))),
+        p.deadline ? h('div', {}, h('span', {}, 'Puedes cambiarlo hasta'), h('b', {}, fmt(p.deadline))) : null,
+        h('div', {}, h('span', {}, 'Ofreces'), h('b', {}, `${hrsS(pref.hours_min, pref.hours_max)} · ${used.length} días`))),
+      h('p', { class: 'note' }, 'Si cambias algo después, la coordinación recibe un aviso con el cambio.'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => viewResumen() }, 'Volver a ver el resumen')));
+  }
+  const btn = h('button', { class: 'btn rv-send', type: 'button', disabled: blocked }, blocked ? 'Corrige lo marcado en rojo para enviar' : pref.submitted_at ? (diffs.length ? 'Reenviar con los cambios' : 'Volver a enviar') : 'Enviar a la coordinación');
+  btn.onclick = () => send(btn);
+  showIf('resumen', h('div', { class: 'rv' },
+    h('p', { class: 'sub' }, `RGV Salud · Urgencias · paso 3 de 3 · ${nm(S.code)}`), h('h1', {}, 'Revisa y envía · ' + p.name),
+    h('p', { class: 'rv-lead' }, s1), h('p', { class: 'rv-p' }, s2),
+    h('button', { class: 'linkbtn', type: 'button', onclick: goDatos }, 'Cambiar mis preferencias'),
+    diffs.length ? h('p', { class: 'rv-diff' }, 'Cambias ' + diffs.join(' · ') + '.') : null,
+    shown.length ? h('section', { class: 'rv-issues' }, h('h2', {}, 'Antes de enviar, revisa'),
+      shown.map(([t, text, label, fn]) => h('div', { class: 'rv-issue ' + t }, h('i', { 'aria-hidden': 'true' }), h('div', {}, h('p', {}, text), h('button', { class: 'linkbtn', type: 'button', onclick: fn }, label)))),
+      more > 0 ? h('p', { class: 'note' }, `+${more} más: revísalo en tu disponibilidad.`) : null)
+      : used.length ? h('p', { class: 'rv-allok' }, h('span', { 'aria-hidden': 'true' }, '✓'), 'Todo cuadra.') : null,
+    h('section', { class: 'rv-month-wrap' }, h('h2', {}, 'Tu mes'),
+      h('div', { class: 'rv-stats' }, [[used.length, 'días'], [nMods, 'módulos'], [nN, 'noches']].map(([v, k]) => h('div', {}, h('b', {}, v), h('span', {}, k)))),
+      cal,
+      h('div', { class: 'rv-legend' }, h('span', {}, h('i', { class: 'seg M on' }), 'Mañana'), h('span', {}, h('i', { class: 'seg T on' }), 'Tarde'), h('span', {}, h('i', { class: 'seg N on' }), 'Noche'),
+        h('button', { class: 'linkbtn', type: 'button', onclick: goCal }, 'Cambiar'))),
+    h('div', { class: 'rv-foot' }, btn, h('p', { class: 'note' }, blocked ? '' : shown.length ? 'Puedes enviarlo así; la coordinación verá lo mismo que tú.' : p.deadline ? `Podrás cambiarlo hasta el ${fmt(p.deadline)}.` : ''))));
 }
 
 async function viewCuadrante() {
