@@ -6,6 +6,8 @@ const $app = document.getElementById('app'), $tabs = document.getElementById('ta
 // Pinta la vista ignorando huecos (null/false) que dejan las partes condicionales
 const show = (...k) => $app.replaceChildren(...k.flat(Infinity).filter((x) => x != null && x !== false));
 // Una vista que termina de cargar tarde no debe pisar la pestaña que el usuario ya ha abierto
+// Lee todas las filas de una consulta por páginas (la API devuelve como mucho 1000 de una vez)
+async function allRows(q) { const out = []; for (let i = 0; ; i += 1000) { const { data, error } = await q().range(i, i + 999); if (error) throw error; out.push(...data); if (data.length < 1000) return { data: out, error: null }; } }
 const showIf = (tab, ...k) => { if (S.tab && S.tab !== tab) return; show(...k); };
 const nm = (c) => (S.names && S.names[c]) || c;
 const S = { role: null, code: null, email: null, tab: null, mods: [], periods: [], sel: 0, runId: null, periodId: null };
@@ -871,8 +873,10 @@ async function viewRevision() {
   const accs = must(await sb.from('acceptances').select('*').eq('run_id', run.id));
   const [rchg, rswp] = run.status === 'publicado' ? await Promise.all([sb.from('assignment_changes').select('*').eq('run_id', run.id).order('changed_at', { ascending: false }),
     sb.from('swap_requests').select('*').eq('run_id', run.id).eq('status', 'pendiente').order('created_at')].map((q) => q.then(must))) : [[], []];
-  const [asg, appr, conf, docs, prefs] = await Promise.all([sb.from('assignments').select('*').eq('run_id', run.id), sb.from('approvals').select('*').eq('run_id', run.id).order('id'),
-    sb.from('conflicts').select('*').eq('run_id', run.id), sb.from('doctors').select('*').order('code'), sb.from('prefs').select('*').eq('period_id', p.id)].map((q) => q.then(must)));
+  const [asg, appr, conf, docs, prefs, avl, prio] = await Promise.all([sb.from('assignments').select('*').eq('run_id', run.id), sb.from('approvals').select('*').eq('run_id', run.id).order('id'),
+    sb.from('conflicts').select('*').eq('run_id', run.id), sb.from('doctors').select('*').order('code'), sb.from('prefs').select('*').eq('period_id', p.id),
+    allRows(() => sb.from('availability').select('doctor,day,module,available').eq('period_id', p.id).order('doctor').order('day').order('module')),
+    sb.from('period_priority').select('doctor').eq('period_id', p.id)].map((q) => (q.then ? q.then(must) : q)));
   const days = daysOf(p), g = {}; asg.forEach((a) => (g[a.day + '|' + a.module] = a));
   const mod = Object.fromEntries(S.mods.map((m) => [m.code, m])), pend = appr.filter((a) => a.decision === 'pendiente').length;
   // Horas del mes del periodo (si el periodo se alarga al mes siguiente por festivos, esos días cuentan en el siguiente)
@@ -880,28 +884,104 @@ async function viewRevision() {
   asg.forEach((a) => { if (a.doctor && a.day.slice(0, 7) === month) hours[a.doctor] = (hours[a.doctor] || 0) + mod[a.module].hours; });
   const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x]));
   const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+  // Cambiar quién hace un módulo: solo se proponen quienes lo ofrecieron y cumplen sus reglas (las mismas que usa el motor)
+  const AV = {}; avl.forEach((r) => ((AV[r.doctor] = AV[r.doctor] || {})[r.day + '|' + r.module] = r.available));
+  const PRIO = new Set(prio.map((x) => x.doctor));
+  const blockOf = (k) => mod[k].block;
+  const weKey = (d) => { const x = D(d).getDay(); return x === 6 ? d : x === 0 ? addDays(d, -1) : null; };
   const editCell = (day, m) => {
-    const cur = g[day + '|' + m], selD = h('select', { id: 'reas' }, h('option', { value: '' }, 'Vacante'), docs.map((d) => h('option', { value: d.code, selected: cur && cur.doctor === d.code }, nm(d.code) + (d.is_senior ? ' (sénior)' : ''))));
-    const warn = h('p', { class: 'note' });
-    const test = () => { const c = selD.value; if (!c) return (warn.textContent = ''); const mine = S.mods.filter((x) => x.code !== m && g[day + '|' + x.code] && g[day + '|' + x.code].doctor === c).map((x) => x.code);
-      const prevN = ['N1', 'N2'].some((n) => g[addDays(day, -1) + '|' + n] && g[addDays(day, -1) + '|' + n].doctor === c);
-      const probs = []; if (mine.length) probs.push('Ese día ya tiene ' + mine.join(' + ') + '.'); if (prevN && mod[m].block !== 'N') probs.push('Sale de noche ese día.');
-      warn.textContent = probs.length ? 'Atención: ' + probs.join(' ') : 'Sin conflictos aparentes.'; };
-    selD.onchange = test; test();
-    const locked = run.status === 'publicado', why = h('textarea', { id: 'reaswhy', rows: 2, maxlength: 300 });
-    const saveCell = async () => {
+    const cur = g[day + '|' + m], curDoc = cur && cur.doctor, H = mod[m].hours, b = blockOf(m);
+    const onDay = (c, d) => S.mods.filter((x) => g[d + '|' + x.code] && g[d + '|' + x.code].doctor === c && !(d === day && x.code === m)).map((x) => x.code);
+    const night = (c, d) => onDay(c, d).some((k) => blockOf(k) === 'N') || (d === day && b === 'N');
+    const judge = (d0) => {
+      const c = d0.code, x = pf[c];
+      if (!x || !x.submitted_at) return { c, group: 'rest', why: 'No ha enviado preferencias' };
+      const v = (AV[c] || {})[day + '|' + m], offered = (x.max_nights === 0 && b === 'N') ? false : v === undefined ? !!x.full_availability : v;
+      const bad = [], warn = [], tags = [];
+      if (!offered) bad.push(v === false || x.full_availability ? 'No está disponible ese módulo' : 'No ofreció ' + (S.mods.some((k) => (AV[c] || {})[day + '|' + k.code]) ? 'ese módulo' : 'ese día'));
+      const mine = onDay(c, day), lim = x.max_continuous || 17;
+      if (mine.some((k) => blockOf(k) === b)) bad.push('Ya hace ' + mine.join(' + ') + ' ese día');
+      else if (mine.length > 1) bad.push('Ya hace ' + mine.join(' + ') + ' ese día');
+      else if (mine.length === 1) {
+        const o = mine[0], bs = [b, blockOf(o)].sort().join(''), hh2 = H + mod[o].hours;
+        if (bs === 'MT') { const pair = b === 'M' ? m + '|' + o : o + '|' + m;
+          if (!PAIRS.has(pair)) bad.push(`${m} y ${o} no forman un doblaje permitido`); else if (!x.accept_mt) bad.push('No acepta doblar mañana + tarde');
+          else if (hh2 > lim) bad.push(`Doblaría ${hh2} h y su máximo seguido es ${lim} h`); else tags.push(`Doblaría con su ${o} (${hh2} h)${x.prefer_mt ? ', lo prefiere' : ''}`); }
+        else if (bs === 'NT') { if (!x.accept_tn) bad.push('No acepta doblar tarde + noche'); else if (hh2 > lim) bad.push(`Doblaría ${hh2} h y su máximo seguido es ${lim} h`); else tags.push(`Doblaría con su ${o} (${hh2} h)${x.prefer_tn ? ', lo prefiere' : ''}`); }
+        else bad.push(`Ya hace ${o}: mañana y noche no caben el mismo día`);
+      }
+      const prev = addDays(day, -1), next = addDays(day, 1);
+      if (b !== 'N' && night(c, prev)) bad.push(`Sale de noche ese día (${onDay(c, prev).filter((k) => blockOf(k) === 'N')[0]} del ${D(prev).getDate()})`);
+      if (b === 'N') { const nx = onDay(c, next).filter((k) => blockOf(k) !== 'N'); if (nx.length) bad.push(`Al día siguiente tiene ${nx.join(' + ')}`); }
+      if (!x.accept_tm) { if (b === 'T' && onDay(c, next).some((k) => k === 'M1' || k === 'M2')) bad.push('No acepta tarde y mañana del día siguiente');
+        if ((m === 'M1' || m === 'M2') && onDay(c, prev).some((k) => blockOf(k) === 'T')) bad.push('No acepta tarde y mañana del día siguiente'); }
+      if (b === 'N') {
+        let run = 1; for (let d = prev; night(c, d); d = addDays(d, -1)) run++; for (let d = next; night(c, d); d = addDays(d, 1)) run++;
+        if (run >= 3) bad.push('Serían ' + run + ' noches seguidas');
+        else if (run === 2) (x.accept_2nights ? warn : bad).push(x.accept_2nights ? '2 noches seguidas: hay que validarlo' : 'No acepta 2 noches seguidas');
+        const nN = asg.filter((a) => a.doctor === c && blockOf(a.module) === 'N' && !(a.day === day && a.module === m)).length;
+        if (x.max_nights != null && nN + 1 > x.max_nights) warn.push(`Pasaría a ${nN + 1} noches; su máximo es ${x.max_nights}`);
+      }
+      const wk = weKey(day);
+      if (wk && x.max_weekends != null) { const ws = new Set(asg.filter((a) => a.doctor === c && !(a.day === day && a.module === m)).map((a) => weKey(a.day)).filter(Boolean));
+        if (!ws.has(wk) && ws.size + 1 > x.max_weekends) warn.push(`Pasaría a ${ws.size + 1} fines de semana; acepta ${x.max_weekends}`); }
+      const hNow = hours[c] || 0, hNew = hNow + (day.slice(0, 7) === month ? H : 0);
+      if (x.hours_max != null && hNew > x.hours_max) warn.push(`+${hNew - x.hours_max} h sobre su máximo de ${x.hours_max} h`);
+      if (d0.is_senior) tags.unshift('Sénior'); if (PRIO.has(c)) tags.unshift('Preferente');
+      return { c, x, hNow, hNew, tags, warn, bad, group: bad.length ? 'rest' : warn.length ? 'warn' : 'ok', why: (bad.length ? bad : warn).join(' · ') };
+    };
+    const all = docs.filter((d) => d.active !== false && d.code !== curDoc).map(judge);
+    const ratio = (r) => (r.x && r.x.hours_min ? r.hNow / r.x.hours_min : 9);
+    const ok = all.filter((r) => r.group === 'ok').sort((a1, a2) => ratio(a1) - ratio(a2)), wr = all.filter((r) => r.group === 'warn').sort((a1, a2) => ratio(a1) - ratio(a2)), rest = all.filter((r) => r.group === 'rest');
+    let sel = null, selGroup = null;
+    const locked = run.status === 'publicado';
+    const why = h('textarea', { id: 'reaswhy', rows: 2, maxlength: 300 }), whyBox = h('div', { class: 'field', hidden: true }, h('label', { for: 'reaswhy' }), why);
+    const sum = h('p', { class: 'note cm-sum', role: 'status' }, 'Elige a quién proponer.');
+    const saveBtn = h('button', { class: 'btn', type: 'button', disabled: true }, locked ? 'Registrar cambio' : 'Guardar cambio');
+    const refresh = () => {
+      dlg.querySelectorAll('.cm-opt').forEach((el) => el.setAttribute('aria-pressed', String(el.dataset.c === (sel ?? ''))));
+      const needWhy = locked || selGroup === 'rest';
+      whyBox.hidden = !needWhy || sel === null;
+      whyBox.querySelector('label').textContent = locked ? 'Motivo del cambio (obligatorio: la programación ya está publicada)' : 'Motivo (obligatorio: no lo ofreció o no cumple sus reglas)';
+      const r = all.find((y) => y.c === sel);
+      sum.textContent = sel === null ? 'Elige a quién proponer.' : sel === '' ? `${m} del ${D(day).getDate()} quedará vacante.` : selGroup === 'rest' ? `${nm(sel)}: ${r.why}. Indica el motivo.` : selGroup === 'warn' ? `Se guardará con aviso: ${r.why}.` : `${nm(sel)} pasará a ${r.hNew} h.`;
+      if (locked && sel !== null) sum.textContent += ' Los afectados tendrán que volver a aceptar.';
+      saveBtn.disabled = sel === null || (needWhy && why.value.trim().length < 3);
+    };
+    why.addEventListener('input', refresh);
+    const opt = (r, group) => { const x = r.x || {};
+      const pct = x.hours_max ? Math.min(100, (r.hNow / x.hours_max) * 100) : 0;
+      return h('button', { type: 'button', class: 'cm-opt ' + group, 'data-c': r.c, 'aria-pressed': 'false', onclick: () => { sel = r.c; selGroup = group; refresh(); } },
+        h('span', { class: 'cm-top' }, h('b', {}, nm(r.c)), h('span', {}, group === 'rest' ? '' : r.hNow + ' h')),
+        group === 'ok' ? h('span', { class: 'cm-bar' }, h('span', { class: 'cm-track' }, h('i', { style: `width:${pct}%`, class: x.hours_min && r.hNow < x.hours_min ? 'low' : '' })), h('small', {}, x.hours_min != null ? `pide ${x.hours_min}–${x.hours_max ?? '—'} h` : '')) : null,
+        group === 'ok' ? (r.tags.length ? h('small', { class: 'cm-tag' }, r.tags.join(' · ')) : null) : h('small', { class: 'cm-why' }, (group === 'warn' && r.tags.length ? r.tags.join(' · ') + ' · ' : '') + r.why));
+    };
+    const warnList = h('div', { class: 'cm-list', hidden: true }, wr.map((r) => opt(r, 'warn')));
+    const restList = h('div', { class: 'cm-list', hidden: true }, h('p', { class: 'note' }, 'No ofrecieron este módulo o no cumplen sus reglas. Elígelo solo si lo has hablado con esa persona.'), rest.map((r) => opt(r, 'rest')));
+    const warnHead = h('button', { type: 'button', class: 'cm-head warn', 'aria-expanded': 'false', onclick: () => { warnList.hidden = !warnList.hidden; warnHead.setAttribute('aria-expanded', String(!warnList.hidden)); } }, h('span', {}, 'Con aviso'), h('span', {}, wr.length));
+    const restBtn = h('button', { type: 'button', class: 'linkbtn cm-all', onclick: () => { restList.hidden = !restList.hidden; restBtn.textContent = restList.hidden ? `Mostrar a todos (${rest.length} más)` : 'Ocultar al resto'; } }, `Mostrar a todos (${rest.length} más)`);
+    saveBtn.onclick = async () => {
+      if (saveBtn.disabled) return; saveBtn.disabled = true;
       if (locked) {
-        const { data: nid, error } = await sb.rpc('rgv_change', { p_run: run.id, p_day: day, p_module: m, p_doctor: selD.value || null, p_reason: why.value });
-        if (error) return toast(error.message);
+        const { data: nid, error } = await sb.rpc('rgv_change', { p_run: run.id, p_day: day, p_module: m, p_doctor: sel || null, p_reason: why.value });
+        if (error) { saveBtn.disabled = false; return toast(error.message); }
         if (nid) notify({ change_id: nid });
         dlg.close(); toast('Cambio registrado. Los afectados tendrán que volver a aceptar.'); return viewRevision();
       }
-      must(await sb.from('assignments').update({ doctor: selD.value || null }).match({ run_id: run.id, day, module: m })); dlg.close(); viewRevision();
+      must(await sb.from('assignments').update({ doctor: sel || null }).match({ run_id: run.id, day, module: m }));
+      dlg.close(); toast(sel ? `${nm(sel)} hará ${m} el ${D(day).getDate()}.` : `${m} del ${D(day).getDate()} queda vacante.`); viewRevision();
     };
-    dlg.replaceChildren(h('h2', {}, `${fmt(day)} · ${m}`), h('div', { class: 'field' }, h('label', { for: 'reas' }, 'Proponer a'), selD), warn,
-      locked ? h('div', { class: 'field' }, h('label', { for: 'reaswhy' }, 'Motivo del cambio (obligatorio: la programación ya está confirmada)'), why) : null,
-      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: saveCell }, locked ? 'Registrar cambio' : 'Guardar'),
-        h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Cancelar')));
+    dlg.className = 'drawer';
+    dlg.replaceChildren(
+      h('div', { class: 'cm-hd' }, h('p', { class: 'sub' }, locked ? 'Cambiar en la programación publicada' : 'Cambiar en la propuesta'),
+        h('h2', {}, `${DOWL[D(day).getDay()]} ${D(day).getDate()} · ${m}`), h('p', { class: 'note' }, 'Ahora: ', h('b', {}, curDoc ? nm(curDoc) : 'vacante'))),
+      h('div', { class: 'cm-body' },
+        curDoc ? h('button', { type: 'button', class: 'cm-opt vac', 'data-c': '', 'aria-pressed': 'false', onclick: () => { sel = ''; selGroup = 'ok'; refresh(); } }, h('b', {}, 'Dejar vacante'), h('small', {}, 'Se ofrecerá como módulo libre')) : null,
+        h('div', { class: 'cm-head ok' }, h('span', {}, 'Pueden hacerlo'), h('span', {}, ok.length)),
+        ok.length ? ok.map((r) => opt(r, 'ok')) : h('p', { class: 'note cm-empty' }, 'Nadie más lo ofreció cumpliendo sus reglas.'),
+        wr.length ? [warnHead, warnList] : null, rest.length ? [restBtn, restList] : null),
+      h('div', { class: 'cm-ft' }, whyBox, sum, h('div', { class: 'row' }, saveBtn, h('button', { class: 'btn sec', type: 'button', onclick: () => dlg.close() }, 'Cancelar'))));
+    dlg.addEventListener('close', () => { dlg.className = ''; }, { once: true });
     dlg.showModal();
   };
   const grid = h('table', { class: 'sched' }, h('thead', {}, h('tr', {}, h('th', {}, 'Día'), S.mods.map((m) => h('th', { class: 'h' + m.block }, m.code)))),

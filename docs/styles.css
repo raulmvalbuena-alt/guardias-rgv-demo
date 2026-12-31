@@ -322,3 +322,43 @@ td.center{text-align:center}
 .rv-facts span{color:#5B6B76}
 .btn.ghost{background:transparent;color:#173754;border:1.5px solid #173754}
 @media (prefers-reduced-motion:reduce){.rv-ok{animation:none}}
+
+/* ---------- Cambiar el médico de un módulo (panel lateral) ---------- */
+dialog.drawer{margin:0 0 0 auto;height:100vh;height:100dvh;max-height:none;width:min(460px,100vw);max-width:100vw;border:0;border-left:1px solid #D6DDE2;border-radius:0;padding:0;display:flex;flex-direction:column;box-shadow:-8px 0 24px rgba(23,55,84,.12)}
+dialog.drawer:not([open]){display:none}
+dialog.drawer::backdrop{background:rgba(19,33,44,.25)}
+.cm-hd{padding:16px 20px 12px;border-bottom:1px solid #EDF0F2}
+.cm-hd h2{margin:2px 0 4px;font-size:22px}
+.cm-body{flex:1;overflow-y:auto;padding:4px 0 12px}
+.cm-head{width:100%;display:flex;justify-content:space-between;padding:12px 20px 4px;font-size:12px;font-weight:600;background:none;border:0;font-family:inherit}
+.cm-head.ok{color:#1E4F4B}
+.cm-head.warn{color:#8A4B00;cursor:pointer}
+.cm-head.warn::before{content:"▸ ";margin-right:2px}
+.cm-head.warn[aria-expanded="true"]::before{content:"▾ "}
+.cm-opt{width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;padding:9px 20px;border:0;border-left:4px solid transparent;background:#fff;cursor:pointer;font:inherit;font-size:14px;color:#13212C}
+.cm-opt:hover{background:#F4F8F8}
+.cm-opt[aria-pressed="true"]{background:#EAF5F4;border-left-color:#087979}
+.cm-opt.warn[aria-pressed="true"]{border-left-color:#D98E04;background:#FFF8EC}
+.cm-opt.rest[aria-pressed="true"]{border-left-color:#C0392B;background:#FDF1EF}
+.cm-opt:focus-visible,.cm-head:focus-visible{outline:3px solid #53C0B7;outline-offset:-3px}
+.cm-top{display:flex;justify-content:space-between;gap:8px;width:100%}
+.cm-top span{font-size:13px;color:#3B4A55}
+.cm-opt.rest b{color:#3B4A55}
+.cm-bar{display:flex;align-items:center;gap:8px;width:100%}
+.cm-track{flex:1;height:5px;border-radius:3px;background:#E6EBEE;overflow:hidden}
+.cm-track i{display:block;height:100%;background:#087979}
+.cm-track i.low{background:#D98E04}
+.cm-bar small{flex:none;font-size:12px;color:#5B6B76;white-space:nowrap}
+.cm-tag{font-size:12px;color:#087979}
+.cm-opt.warn .cm-why{color:#8A4B00}
+.cm-opt.rest .cm-why{color:#A1281D}
+.cm-opt small{font-size:12px}
+.cm-opt.vac small{color:#5B6B76}
+.cm-all{margin:10px 20px 0}
+.cm-list .note{padding:4px 20px 2px;margin:0}
+.cm-empty{padding:6px 20px}
+.cm-ft{border-top:1px solid #EDF0F2;padding:12px 20px 16px}
+.cm-ft .row{gap:8px}
+.cm-ft .btn:first-child{flex:1}
+.cm-sum{min-height:18px;margin:0 0 8px}
+dialog.drawer [hidden]{display:none !important}
