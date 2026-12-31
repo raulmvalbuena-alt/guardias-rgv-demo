@@ -884,6 +884,18 @@ async function viewRevision() {
   asg.forEach((a) => { if (a.doctor && a.day.slice(0, 7) === month) hours[a.doctor] = (hours[a.doctor] || 0) + mod[a.module].hours; });
   const pf = Object.fromEntries(prefs.map((x) => [x.doctor, x]));
   const dlg = document.querySelector('dialog') || document.body.appendChild(document.createElement('dialog'));
+  // Tiempo real: si otro coordinador guarda un cambio en esta programación, la pantalla se recarga al momento
+  if (S.rt) { sb.removeChannel(S.rt); S.rt = null; }
+  S.rt = sb.channel('rev-' + run.id).on('postgres_changes', { event: '*', schema: 'public', table: 'assignments', filter: 'run_id=eq.' + run.id }, (ev) => {
+    if (S.tab !== 'revision' || S.runId !== run.id) { if (S.rt) sb.removeChannel(S.rt); S.rt = null; return; }
+    const n = ev.new || {}, k = n.day + '|' + n.module + '|' + (n.doctor || '');
+    if (S.ownSave && S.ownSave.k === k && Date.now() - S.ownSave.t < 15000) { S.ownSave = null; return; }
+    clearTimeout(S.rtT); S.rtT = setTimeout(() => {
+      const open = dlg.open; if (open) dlg.close();
+      toast(open ? 'Otro coordinador acaba de cambiar la programación. Está actualizada: vuelve a abrir la casilla.' : 'Otro coordinador ha cambiado la programación. Está actualizada.');
+      viewRevision();
+    }, 500);
+  }).subscribe();
   // Cambiar quién hace un módulo: solo se proponen quienes lo ofrecieron y cumplen sus reglas (las mismas que usa el motor)
   const AV = {}; avl.forEach((r) => ((AV[r.doctor] = AV[r.doctor] || {})[r.day + '|' + r.module] = r.available));
   const PRIO = new Set(prio.map((x) => x.doctor));
@@ -962,13 +974,20 @@ async function viewRevision() {
     const restBtn = h('button', { type: 'button', class: 'linkbtn cm-all', onclick: () => { restList.hidden = !restList.hidden; restBtn.textContent = restList.hidden ? `Mostrar a todos (${rest.length} más)` : 'Ocultar al resto'; } }, `Mostrar a todos (${rest.length} más)`);
     saveBtn.onclick = async () => {
       if (saveBtn.disabled) return; saveBtn.disabled = true;
+      // Por seguridad: comprobar que nadie ha cambiado la casilla mientras el panel estaba abierto
+      const now = must(await sb.from('assignments').select('doctor').match({ run_id: run.id, day, module: m }));
+      if ((now[0] && now[0].doctor) !== curDoc) { dlg.close(); toast('Otro coordinador acaba de cambiar esta casilla. Revisa la programación actualizada.'); return viewRevision(); }
+      S.ownSave = { k: day + '|' + m + '|' + (sel || ''), t: Date.now() };
       if (locked) {
         const { data: nid, error } = await sb.rpc('rgv_change', { p_run: run.id, p_day: day, p_module: m, p_doctor: sel || null, p_reason: why.value });
         if (error) { saveBtn.disabled = false; return toast(error.message); }
         if (nid) notify({ change_id: nid });
         dlg.close(); toast('Cambio registrado. Los afectados tendrán que volver a aceptar.'); return viewRevision();
       }
-      must(await sb.from('assignments').update({ doctor: sel || null }).match({ run_id: run.id, day, module: m }));
+      let upd = sb.from('assignments').update({ doctor: sel || null }).match({ run_id: run.id, day, module: m });
+      upd = curDoc ? upd.eq('doctor', curDoc) : upd.is('doctor', null);
+      const done = must(await upd.select('day'));
+      if (!done.length) { S.ownSave = null; dlg.close(); toast('Otro coordinador acaba de cambiar esta casilla. Revisa la programación actualizada.'); return viewRevision(); }
       dlg.close(); toast(sel ? `${nm(sel)} hará ${m} el ${D(day).getDate()}.` : `${m} del ${D(day).getDate()} queda vacante.`); viewRevision();
     };
     dlg.className = 'drawer';
