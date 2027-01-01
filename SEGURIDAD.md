@@ -1,6 +1,14 @@
 # Seguridad: estado y pendientes
 
-Última revisión: 15/12/2026. Repetirla antes de cada paso a datos reales.
+Última revisión: 01/01/2027. Repetirla antes de cada paso a datos reales.
+
+## Revisión del 01/01/2027
+- **Avisos de seguridad de Supabase revisados.** Las funciones de servidor que la app llama (cambios, intercambios, generar propuestas, etc.) son intencionadas y comprueban permisos dentro. `push_config` no tiene políticas a propósito: solo la lee el servidor. La protección de contraseñas filtradas no aplica, porque el acceso es por código, sin contraseña.
+- **Corregido:** las funciones internas de los disparadores (`trg_avail_event`, `trg_prefs_event`) ya no se pueden llamar desde la API (migración 017).
+- **Corregido:** protección frente a *clickjacking*. GitHub Pages no permite la cabecera `frame-ancestors`, así que `noframe.js` oculta la app y la saca del marco si otra página intenta incrustarla. Con dominio propio detrás de un proxy, añadir además la cabecera.
+- **Nuevas piezas revisadas:** preferentes (`period_priority`, solo RGV), `generate_proposals` (exige RGV y verificación en dos pasos), función `motor` (valida la sesión y el rol antes de lanzar el motor), tiempo real de `assignments` (respeta RLS) y comprobación de conflicto al guardar cambios.
+- **Riesgo aceptado:** `swap_request` indica si un correo corresponde a un profesional activo. Solo puede consultarlo un profesional con sesión y con un módulo propio en una programación publicada, y solo revela que esa persona colabora con RGV.
+- **Pendiente:** confirmar que el registro libre está desactivado, pasar a plan Pro, hacer privado el repositorio y, antes de ofrecer la app a otros centros, una prueba de intrusión externa.
 
 ## Corregido en esta revisión
 - **Roles solo con correo verificado.** `is_rgv()` y `my_code()` leen el correo confirmado de `auth.users`, no el del token. Un usuario con correo sin confirmar no obtiene permisos de RGV ni de profesional. Un profesional dado de baja (`active = false`) pierde el acceso.
